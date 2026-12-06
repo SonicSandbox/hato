@@ -1273,3 +1273,32 @@ def test_series_name_is_the_videos_folder_and_hato_with_nothing(tmp_path):
     assert connect.series_name(video=str(video)) == u"葬送のフリーレン"
     assert connect.series_name() == u"hato"
 
+
+@pytest.mark.parametrize("show, season, joined", [
+    (u"ぼっち・ざ・ろっく！", u"Season 02", u"ぼっち・ざ・ろっく！ Season 02"),
+    (u"葬送のフリーレン", u"第2期", u"葬送のフリーレン 第2期"),
+    (u"ぼっち・ざ・ろっく！", u"S02", u"ぼっち・ざ・ろっく！ S02"),
+    (u"ぼっち・ざ・ろっく！", u"ｓ０２", u"ぼっち・ざ・ろっく！ ｓ０２"),           # full-width: a season all the same
+    (u"葬送のフリーレン", u"2期", u"葬送のフリーレン 2期"),
+    (u"葬送のフリーレン", u"シーズン2", u"葬送のフリーレン シーズン2"),
+    (u"ぼっち・ざ・ろっく！", u"season 2", u"ぼっち・ざ・ろっく！ season 2"),
+])
+def test_series_name_of_a_video_in_a_season_folder_is_the_show_and_its_season(tmp_path, show, season, joined):
+    u"""F2 -- `<show>/Season 02/ep01.mkv` named the folder *Season 02*: a show new to the library was filed as a title
+    of that name, and two shows' season folders landed in one. The show's name goes before it, both as written."""
+    video = tmp_path / u"Anime" / show / season / u"ep01.mkv"
+    assert connect.series_name(video=str(video)) == joined
+
+
+@pytest.mark.parametrize("folder", [u"Season of Love", u"S02E01", u"ぼっち・ざ・ろっく！"])
+def test_series_name_of_a_folder_that_only_looks_like_a_season_is_that_folder(tmp_path, folder):
+    u"""Only a whole name that is a season counts: a title with *Season* in it, or an episode's own name, stays as is."""
+    video = tmp_path / u"Anime" / u"葬送のフリーレン" / folder / u"ep01.mkv"
+    assert connect.series_name(video=str(video)) == folder
+
+
+def test_series_name_of_a_season_folder_at_a_drives_root_is_the_season_alone():
+    u"""No show's folder above it: the season folder's own name, as before."""
+    root = os.path.abspath(os.sep)                      # this drive's root (C:\ on Windows, / elsewhere)
+    assert connect.series_name(video=os.path.join(root, u"Season 02", u"ep01.mkv")) == u"Season 02"
+
