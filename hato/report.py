@@ -1209,9 +1209,14 @@ def _as_dict(result):
         "output_path": result.output_path, "kept_path": result.kept_path,
         "api_calls": result.api_calls, "bytes_downloaded": result.bytes_downloaded,
         "retry_after": _plain(result.retry_after),
+        # ⭐ HATO-SUBS (2026-12-09), added, never renamed: `entry` + `hash` -- what a pick
+        # needs to download the same file again when `path` is gone (Fix C);
+        # `other_episode` -- the file's own episode when it is ANOTHER episode's (Fix B).
         "attempts": [{"name": a.name, "outcome": a.outcome, "reason": a.reason,
                       "bytes": a.bytes, "match_rate": a.match_rate,
                       "path": getattr(a, "path", None),
+                      "entry": getattr(a, "entry", None), "hash": getattr(a, "digest", None),
+                      "other_episode": _plain(getattr(a, "other_episode", None)),
                       "tsubasa": tsubasa_dict(a.tsubasa)}
                      for a in result.attempts or ()],
         # ⭐ RUNBOOK 8d. Candidates from EARLIER runs, never this one's -- what keeps
@@ -1219,7 +1224,9 @@ def _as_dict(result):
         # file as it is on disk now, or null when it is gone.
         "tried_before": [{"name": t.name, "outcome": t.outcome, "reason": t.reason,
                           "bytes": t.bytes, "match_rate": t.match_rate, "path": t.path,
-                          "when": _plain(t.when)}
+                          "when": _plain(t.when),
+                          "entry": getattr(t, "entry", None), "hash": getattr(t, "digest", None),
+                          "other_episode": _plain(getattr(t, "other_episode", None))}
                          for t in getattr(result, "tried_before", None) or ()],
         # ⭐ RUNBOOK 8f -- the newest episode on offer, in the video's numbering,
         # so the window can say *probably not out yet*. null when nothing says.

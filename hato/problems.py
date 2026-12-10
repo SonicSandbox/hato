@@ -138,9 +138,12 @@ def open_problems(cfg, db, cache, now=None):
     # (`pipeline.why_not_taken`): these rows are asked for often, a walk costs seconds.
     saving = formats.embedded_choice(cfg.skip_embedded, cfg.extract_embedded) \
         == formats.EMBEDDED_SAVE
+    # ⭐ HATO-SUBS -- every row's tried names read in ONE tsubasa scan (Rule 4: one scan per
+    # folder was pinned; a scan per row's names broke it)
+    read = pipeline.read_tried([c.jimaku_filename for p in kept for c in p.candidates], cache)
     rows = [_row(p, parsed.get(paths.normalised(p.video_path)), lang, cache,
                  _why_not_taken(p.video_path, lang, cfg.prefer_format) if saving
-                 else None)
+                 else None, read=read)
             for p in kept]
     rows.sort(key=_order)
     return rows
@@ -276,7 +279,7 @@ def _on_the_road(latest):
                 and latest.untimed in state.UNTIMED_CHOICES)
 
 
-def _row(problem, item, lang, cache, not_taken=None):
+def _row(problem, item, lang, cache, not_taken=None, read=None):
     u"""One problem -> the NDJSON object a run would have printed for it."""
     latest = problem.latest
     video = problem.video_path
@@ -284,14 +287,10 @@ def _row(problem, item, lang, cache, not_taken=None):
         title, season, episode = item.title, item.season, item.episode
     else:
         title, season, episode = os.path.splitext(os.path.basename(video))[0], None, None
-    # ⚠ The same mapping as `pipeline._remembered`, which is a method of a live
-    # run and so cannot be called from here. ⛔ Nothing is downloaded: a file
-    # that is gone is listed with no path.
-    earlier = tuple(
-        pipeline.Remembered(row.jimaku_filename, row.outcome, row.reason,
-                            row.jimaku_size or 0, row.match_rate,
-                            keep.remembered_file(row, lang, cache), row.attempted_at)
-        for row in problem.candidates)
+    # ⚠ The live run's mapping (`pipeline.remembered`, one copy). ⛔ Nothing is
+    # downloaded: a file that is gone is listed with no path -- and its entry and
+    # digest, so a pick can download it again (HATO-SUBS Fix C).
+    earlier = pipeline.remembered(problem.candidates, lang, cache, season, episode, read=read)
     outcome = _outcome(latest, problem.candidates)
     road = _on_the_road(latest)
     if road:

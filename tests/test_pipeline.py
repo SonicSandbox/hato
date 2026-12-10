@@ -1332,7 +1332,14 @@ def test_a_dry_run_identifies_and_lists_and_does_nothing_else(tmp_path):
     assert lab.rows() == {pipeline.CONFIDENT: 0, pipeline.REFUSED: 0,
                           pipeline.ERROR: 0, pipeline.NOT_FOUND: 0}
     planned = [r for r in report.results if r.outcome == pipeline.PLANNED]
-    assert len(planned) == 12
+    # ⚠ AMENDED HATO-SUBS Fix B (2026-12-09): this asserted 12 planned. Entry 11446's
+    # season 2 has 10 episodes; S2 11 and 12 were planned only on Netflix's S02E37 / E38
+    # -- season 2's 09 and 10 -- slid on by a +26 guess (another episode's file, Sonic's
+    # Sasaki S2 08). They are past the newest episode on offer and wait, planned on nothing.
+    assert sorted(r.episode for r in planned) == list(range(1, 11)), [
+        (r.episode, r.outcome, r.reason) for r in report.results]
+    assert sorted((r.episode, r.outcome) for r in report.results if r not in planned) == [
+        (11, pipeline.NOT_FOUND), (12, pipeline.NOT_FOUND)]
     assert all(u"would fetch" in r.reason for r in planned)
     assert all(r.candidates_offered > 0 for r in planned)
 
@@ -4657,6 +4664,43 @@ def test_15_when_the_right_file_fails_timing_tries_the_right_episode_next(tmp_pa
 
 
 
+def test_a_tried_file_is_judged_another_episodes_by_how_the_fit_placed_it(tmp_path, monkeypatch):
+    u"""⛔ HATO-SUBS s5 (mutant P1): the run asks `another_episode` about each file it tries
+    WITH the fit's placement -- without it, a placed file is read like a remembered row,
+    and entry 11446's Netflix `S02E29` for season 2's 01 (a `range` / `overlap`) or a
+    second cour's `- 01` for `- 13` would be judged on numbers alone (s4's Frieren reds).
+    The witness-B folder on the timed road: Netflix fails, so several files are tried."""
+    import types
+    names = [u"Sousou.no.Frieren.S02E%02d.1080p.NF.WEB-DL.AAC2.0.H.264.mkv" % n
+             for n in (31, 32, 33)]
+    lab = Lab(tmp_path, names=names)
+    video = tsubasa.scan(videos=str(lab.media)).videos[0]
+    lab.resolutions.put(
+        resolution.cache_key(video.title, video.season, tokens_module.year(video.name)),
+        resolution.Resolved(ENTRY, u"Sousou no Frieren 2nd Season", False, 0.95, False,
+                            resolution.SOURCE_JIMAKU))
+
+    def download(item):
+        lab.downloads.append(item["name"])
+        if u".Netflix." in item["name"]:
+            raise client_module.DownloadError(u"HTTP 503", status=503)
+        return ja_body(item)
+
+    lab.download = download
+    asked = []
+    from hato import episodes as episodes_module
+    real = episodes_module.another_episode
+
+    def spy(info, stated, video_season, video_episode, quality=None):
+        asked.append((getattr(info, "name", None), quality))
+        return real(info, stated, video_season, video_episode, quality)
+    # ⚠ only the run's own calls: `episodes`' internal ones read its own global
+    monkeypatch.setattr(pipeline, "episodes", types.SimpleNamespace(
+        **dict(vars(episodes_module), another_episode=spy)))
+    lab.run(untimed=u"any_provider", prefer_format=u"srt", format_fallback=True)
+    assert len(lab.downloads) >= 2 and len(asked) >= len(lab.downloads), (lab.downloads, asked)
+    assert all(q is not None for _n, q in asked), asked
+
 def test_15_the_names_and_the_list_place_the_right_episode_where_length_placed_the_wrong(
         tmp_path):
     u"""⭐ v2 WITNESS, END TO END (2026-10-11). The Amazon release ALONE on the entry, three
@@ -4732,3 +4776,180 @@ def test_a_real_subtitle_kept_sends_only_the_from_audio_file_hato_made_to_the_tr
     assert len(written) == 2, u"a .from-audio.srt counted as the video's subtitle (17e)"
     assert not made.exists() and theirs.exists()
     assert not speech.made_by_hato(made)
+
+
+# ---------------------------------------------------------------------------
+# ⭐ HATO-SUBS (2026-12-09) -- a seasonless tie settled by the videos' own names
+# ---------------------------------------------------------------------------
+
+TIES = FIXTURES / "ties"
+
+#: Sonic's `Mushoku Tensei\S01`: SubsPlease's names for the first season's second half,
+#: with no season in them -- the shape that ties every entry of the show.
+MUSHOKU_SECOND_HALF = [
+    u"[SubsPlease] Mushoku Tensei - 15v2 (1080p) [5A19CC39].mkv",
+    u"[SubsPlease] Mushoku Tensei - 16v2 (1080p) [B4A59AD7].mkv",
+    u"[SubsPlease] Mushoku Tensei - 17v2 (1080p) [FF8BFCC5].mkv",
+    u"[SubsPlease] Mushoku Tensei - 18v2 (1080p) [13F52CA5].mkv",
+    u"[SubsPlease] Mushoku Tensei - 19v2 (1080p) [C75664B9].mkv",
+    u"[SubsPlease] Mushoku Tensei - 20v2 (1080p) [0D5183DB].mkv",
+    u"[SubsPlease] Mushoku Tensei - 21v2 (1080p) [698D2821].mkv",
+]
+
+
+class TiedEntries(object):
+    u"""RECORDED, 2026-12-09: jimaku's real answer to `query=Mushoku Tensei` and the real
+    file lists of the four entries tied at 85 (`tests/fixtures/ties/`). An entry with no
+    recording answers an empty list. Counts its calls as the real client does."""
+
+    def __init__(self):
+        self.metered = 0
+        self.entries = []
+
+    def search(self, query=None, *, anime=True, anilist_id=None):
+        self.metered += 1
+        if not anime or anilist_id is not None:
+            return []
+        return json.loads((TIES / "search__query_mushoku_tensei.json").read_text(encoding="utf-8"))
+
+    def files(self, entry_id):
+        self.metered += 1
+        self.entries.append(entry_id)
+        path = TIES / ("entries_%d_files.json" % entry_id)
+        return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+
+
+def _tied_lab(tmp_path, names):
+    lab = Lab(tmp_path, names=names)
+    lab.client = TiedEntries()
+    # ⚠ The TIMING is the referee: only a file made for these very videos holds.
+    lab.decide = lambda name: (
+        {"outcome": port.CONFIDENT} if name.startswith(u"[SubsPlease] Mushoku Tensei - ")
+        else {"outcome": port.REFUSED, "reason": u"the timing does not hold"})
+    return lab
+
+
+def test_sonics_mushoku_second_half_finds_the_entry_that_names_its_videos(tmp_path):
+    u"""🚨 HATO-SUBS, Sonic 2026-12-09: *Mushoku Tensei* 15-21 never got a subtitle.
+    The names carry no season, so seasons 2, 3 and 1 and *Part 2* tie at 85 and jimaku's
+    order picks season 2 (1927); its files slid onto the videos and were refused, the
+    second chance stopped two entries in, and *Part 2* (3547) -- which lists every video
+    by its own name, CRC and all -- was never asked. ⭐ The videos' names settle the tie
+    before anything is downloaded."""
+    lab = _tied_lab(tmp_path, MUSHOKU_SECOND_HALF)
+
+    report = lab.run()
+
+    show, = report.shows
+    assert lab.client.entries[0] == 1927, (
+        u"the control: the search's pick is not season 2 -- %r" % lab.client.entries)
+    assert show.resolved.entry_id == 3547, (show.resolved, show.notes)
+    assert 3547 not in [c.id for c in show.alternates], (
+        u"the entry chosen is still a runner-up: a second chance would list it again")
+    assert [r.outcome for r in report.results] == [pipeline.CONFIDENT] * 7, [
+        (r.name, r.outcome, r.reason) for r in report.results]
+    assert not [n for n in lab.downloads if u"Mushoku Tensei II" in n or u"S2 - " in n], (
+        u"another season's files were downloaded: %s" % lab.downloads)
+    assert [n for n in show.notes if u"names 7 of them exactly" in n], show.notes
+    assert lab.resolutions.get(resolution.cache_key(show.title)).entry_id == 3547
+
+
+def test_a_settled_tie_costs_its_listings_once(tmp_path):
+    u"""⭐ The cost claim: the tied entries are listed ONCE per show. The repointed
+    resolution answers the next run with the one entry, and no runner-up is listed."""
+    lab = _tied_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    lab.run()
+    assert lab.client.entries == [1927, 12216, 1426, 3547], lab.client.entries
+    assert lab.spent <= 1 + 1 + pipeline.TIED_ENTRIES, lab.spent
+
+    # ⚠ A FRESH folder state (no state DB rows, no kept subtitles) sharing only the
+    # resolution cache: the same folder's own rerun is answered from the state DB with
+    # no call at all, and would prove nothing about the repoint.
+    again = _tied_lab(tmp_path / "again", MUSHOKU_SECOND_HALF)
+    again.resolutions = lab.resolutions
+    again.run()
+    assert again.client.entries == [3547], again.client.entries
+
+
+def test_a_tied_pick_that_names_a_video_lists_no_other_entry(tmp_path):
+    u"""⛔ The guard that keeps it free: when the pick already names one of the videos
+    exactly, no runner-up is listed -- season 2's own SubsPlease name, against season 2."""
+    lab = _tied_lab(tmp_path, [u"[SubsPlease] Mushoku Tensei S2 - 01 (1080p) [EC64C8B1].mkv"])
+    # ⚠ Season 2's own file holds: a refusal would send the OLD second chance
+    # (`_retry_on_another_entry`) to the next entry, which is not this guard's listing.
+    lab.decide = lambda name: {"outcome": port.CONFIDENT}
+    report = lab.run()
+    assert [r.outcome for r in report.results] == [pipeline.CONFIDENT], report.results
+    assert report.shows[0].resolved.entry_id == 1927, report.shows[0].resolved
+    assert lab.client.entries[:1] == [1927], lab.client.entries
+    assert 12216 not in lab.client.entries and 3547 not in lab.client.entries, (
+        lab.client.entries)
+
+
+def test_an_entry_not_tied_with_the_pick_is_never_settled_on(tmp_path, monkeypatch):
+    u"""⛔ Only the TIED are listed: with the tie narrowed to nothing (`CLOSE` below any
+    gap), *Part 2* is just a runner-up, and naming the videos does not make it the show --
+    a confident ordinary search answer is not this pass's to overrule."""
+    monkeypatch.setattr(pipeline, "CLOSE", -1.0)
+    lab = _tied_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    report = lab.run(dry_run=True)
+    show, = report.shows
+    assert show.resolved.entry_id != 3547, (show.resolved, lab.client.entries)
+    assert not [n for n in show.notes if u"names " in n and u"exactly" in n], show.notes
+
+
+def test_a_tie_whose_videos_have_no_provider_lists_no_tied_entry(tmp_path):
+    u"""⛔ The free guard for a bare name: `Mushoku Tensei - 15.mkv` has no provider,
+    so no file can name it exactly (`tier`'s edge 3) -- listing the three tied would be
+    metered calls that cannot succeed. Only the old second chance may list, within its
+    own `ALTERNATE_ENTRIES`."""
+    lab = _tied_lab(tmp_path, [u"Mushoku Tensei - 15.mkv"])
+    report = lab.run(dry_run=True)
+    show, = report.shows
+    assert show.resolved.low_confidence, show.resolved
+    listed = [e for e in lab.client.entries if e != 1927]
+    assert len(set(listed)) <= pipeline.ALTERNATE_ENTRIES, listed
+    assert not [n for n in show.notes if u"names " in n and u"exactly" in n], show.notes
+
+
+def test_a_tie_no_entry_names_stays_on_its_pick_and_lists_at_most_the_tied(tmp_path):
+    u"""⛔ The bound: names no entry carries (a group that never uploads to jimaku) list
+    at most `TIED_ENTRIES` runners-up -- only those TIED with the pick -- and the show is
+    not repointed at an entry that proved nothing."""
+    lab = _tied_lab(tmp_path, [u"[Judas] Mushoku Tensei - 15.mkv"])
+    report = lab.run(dry_run=True)
+    show, = report.shows
+    listed = [e for e in lab.client.entries if e != 1927]
+    tied = [c.id for c in show.alternates if show.resolved.score - c.score <= resolution.CLOSE]
+    assert len(set(listed)) <= pipeline.TIED_ENTRIES and set(listed) <= set(tied), (
+        listed, tied)
+    assert not [n for n in show.notes if u"names " in n and u"exactly" in n], show.notes
+
+
+
+# ---------------------------------------------------------------------------
+# ⭐ HATO-SUBS (2026-12-09) -- what a remembered file carries to the window
+# ---------------------------------------------------------------------------
+
+def test_a_remembered_file_carries_its_entry_hash_and_whether_it_is_another_episodes(tmp_path):
+    u"""Fix C needs the entry and hash to download a gone copy again; Fix B (c) needs the
+    file's own episode when it is not the video's (Sasaki S2 08: E03 and E07 were tried)."""
+    import types
+    from hato import cache as cache_module, report
+
+    def row(name, digest):
+        return types.SimpleNamespace(
+            jimaku_filename=name, outcome=u"REFUSED", reason=u"x", jimaku_size=30000,
+            match_rate=0.3, kept_path=None, subtitle_hash=digest, jimaku_entry=12751,
+            attempted_at=None)
+    rows = [row(u"佐々木とピーちゃん.S02E03.潜伏と潜入.WEBRip.ABEMA.ja[cc].srt", u"a" * 64),
+            row(u"佐々木とピーちゃん.S02E08.海自と怪獣.WEBRip.ABEMA.ja[cc].srt", u"b" * 64)]
+    got = pipeline.remembered(rows, u"ja", cache_module.Cache(tmp_path), 2, 8)
+    assert [(r.entry, r.digest, r.path, r.other_episode) for r in got] == [
+        (12751, u"a" * 64, None, 3), (12751, u"b" * 64, None, None)]
+    said = report.as_dict(pipeline.VideoResult(u"v.mkv", pipeline.REFUSED, u"x",
+                                               tried_before=got))[u"tried_before"]
+    assert [(t[u"entry"], t[u"hash"], t[u"other_episode"]) for t in said] == [
+        (12751, u"a" * 64, 3), (12751, u"b" * 64, None)]
+    assert [r.other_episode for r in pipeline.remembered(
+        rows, u"ja", cache_module.Cache(tmp_path), None, None)] == [None, None]

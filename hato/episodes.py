@@ -598,6 +598,45 @@ def _stated(part, season, video_eps, names, bridge):
     return said[0][0], u" and ".join(w for _d, w in said)
 
 
+def _behind(part, overlaps, best, ties, season, video_eps):
+    u"""⭐ HATO-SUBS Fix B (b) -- is this release BEHIND the folder rather than slid? -> bool
+
+    In the video's own count (`_one_count`), offset 0 lands at least one video and every
+    video it misses is past the release's newest episode -- and another offset lands more
+    (or ties it). That is a release that has not reached those episodes yet: a slide would
+    put E07 on 08 and E06 on 07, though 07 is E07 on both sides.
+
+    ⛔ Without a season on both sides, only while offset 0 lands at least half of what the
+    best slide lands: a seasonless 01-12 against 12-23 is most likely another count (a
+    second cour numbered from 1) -- 12 of 12 land at -11, and 12 alone at 0 is the numbers
+    coinciding; One Piece 1109-1121 against 1110-1122 lands 12 at 0 and 13 slid, and is
+    behind. A release that writes the video's season (`S02E07` for `S2 - 07`) counts the
+    way the video does. ⛔ Offset 0 already the one best, or landing every video, is
+    passes 1 and 2's.
+
+    ⭐ HATO-SUBS s4 -- the same shape at the other end: a release that STARTS LATE (its 01
+    not on the entry) misses the videos before its oldest. Seihantai 01-03 against
+    NanakoRaws 02-13: offset 0 lands 02 and 03, and +1 ... +10 each land all three -- a
+    tie, so the fit guessed +1 and offered E03 for 02. ⛔ Only while offset 0 lands at least
+    half of what the slide lands, season or not: a second cour `S2 13-24` against a folder
+    `S2 01-13` lands 13 alone at 0 -- the numbers coinciding, not a late start.
+    🚨 HATO-SUBS s5: a tie is NOT needed -- entry 11407 on 2026-03-17 (NanakoRaws 07-10, its
+    01-06 not yet up) against 06-09 lands three at 0 and four at +1 alone, and that one
+    slide offered each video NanakoRaws' next episode."""
+    landed = overlaps.get(0, 0)
+    if not landed or landed == len(video_eps) or ties == [0] or not _one_count(part.season, season):
+        return False
+    newest, oldest = max(part.episodes), min(part.episodes)
+    missed = [v for v in video_eps if v not in part.episodes]
+    if any(oldest <= v <= newest for v in missed):
+        return False
+    if any(v < oldest for v in missed) and 2 * landed < best:
+        return False
+    if part.season is not None and part.season == season:
+        return True
+    return 2 * landed >= best
+
+
 def _fit_partition(result, parts, season, by_episode, several, split, names=None, bridge=None):
     video_eps = sorted(by_episode)
     fits = []
@@ -645,6 +684,19 @@ def _fit_partition(result, parts, season, by_episode, several, split, names=None
         decided[id(part)] = ([offset], "range" if whole else "overlap",
                              u"%s offset %s" % (STATED_SAY[who], _fmt_offset(offset)))
         stated[id(part)] = who
+
+    # pass 0b -- ⭐ HATO-SUBS Fix B (b): a release in the video's own count that lands a
+    # video at ITS OWN NUMBER, and is behind on every video it misses, is behind -- never
+    # slid. Measured on Sonic's Sasaki S2 {03, 07, 08}, 2026-12-01..05: ABEMA 01-07 landed
+    # 03 and 07 at 0 and all three at -1 and -2, so the guess put E02, E06 and E07 on them,
+    # every video got another episode's file, and 08 -- not out yet -- had six of them tried.
+    for part, overlaps, best, ties, summary in fits:
+        if id(part) in decided or not _behind(part, overlaps, best, ties, season, video_eps):
+            continue
+        landed = overlaps[0]
+        decided[id(part)] = ([0], "overlap" if landed >= 2 else "literal",
+                             u"its literal number lands %d; the videos it misses are past its "
+                             u"newest episode, %d" % (landed, max(part.episodes)))
 
     for part, summary in past:
         # ⚠ 16z (A5): pass 0 tried the stated offset too, structural or not -- say so
@@ -791,6 +843,95 @@ def _fit_partition(result, parts, season, by_episode, several, split, names=None
                          u"%s (%s, %s)" % (s.group, s.numbering, _ranges(s.episodes))
                          for s in still)))
         result.notes.append(note)
+    _exact_first(result, season, by_episode)
+
+
+def another_episode(info, stated, video_season, video_episode, quality=None):
+    u"""⭐ HATO-SUBS Fix B (c) -- the file's own episode when it is ANOTHER episode's file
+    for this video, in the video's own count; else None. -> number or None
+
+    One count (`_one_count`) and a different number. ⛔ Never a stated offset (pass 0):
+    that is a fact about the counts, the same episode under another number. An absolute
+    release against a later season is another count too, and says nothing here.
+    `info` is anything with tsubasa's `season` / `episode` (and `dual_numbering`).
+
+    ⭐ `quality` is how the fit placed the file (None: a remembered row, no placement).
+    A LOWER number is another episode -- a release behind the folder (Sasaki's slides,
+    E03-E07 for 08) -- unless its WHOLE run landed at that offset (`range`): a second cour
+    counted from 1 (`- 01` for `- 12`, `S02E01` for `S2 - 13`) is the same episode in
+    another count. ⛔ With no placement, only a season written on both sides says so.
+    A HIGHER number only when the fit placed it by a `guess`: a season's name can carry
+    the absolute count -- entry 11446's Netflix writes `S02E29` for season 2's first
+    episode, and its +28 (a range, an overlap or a lone video's position) is that same
+    episode; a remembered row's higher number says nothing."""
+    if stated or info is None or video_episode is None:
+        return None
+    file_season, file_episode = _numbered(info)
+    if file_episode is None or not _one_count(file_season, video_season):
+        return None
+    if file_episode == video_episode:
+        return None
+    if file_episode > video_episode:
+        return file_episode if quality == "guess" else None
+    if quality == "range" or (quality is None and (file_season is None or video_season is None)):
+        return None
+    return file_episode
+
+
+def _exact_first(result, season, by_episode):
+    u"""⭐ HATO-SUBS Fix B (a) -- a video is offered ANOTHER episode's file only while no
+    release has its own, and while it is not past the newest episode on offer.
+
+    🚨 Sonic, 2026-12-09, on Sasaki S2 08: *"the ep was out for one and not for the
+    other"* -- ABEMA had E08, U-NEXT and Amazon did not, slid onto the folder, and 08 was
+    offered their E06 and E04 beside ABEMA's own E08. ⭐ The exact episode, from any
+    release that has it in the video's own count or by a stated offset, is offered alone.
+    ⛔ Another count's file placed by the fit alone (an absolute `- 29` for `S2 - 01`) is
+    arithmetic, not a written number: it drops nothing (s4 review, by design).
+
+    ⭐ And a video past the newest episode on offer (`newest_offered`) is offered no
+    other episode's file of its own season: nothing on the entry is it yet, it waits as
+    *probably not out yet* (Iruma S4 23: Amazon 01-20 guessed E20 and E03 onto it).
+    🚨 HATO-SUBS s5: with or without a written season -- the guard that asked for one on
+    the video AND the file kept Nekomoe's guessed E08 / E09 on Seihantai 11 (entry 11407 on
+    2026-03-17: every release's newest was 10), seasonless folder or `S01E11` alike.
+    `another_episode` already holds the counts apart: a second cour's `range` file is
+    never another episode's, so only guesses and slides of the video's own count go.
+    🚨 hato 1.5.1 review: ⛔ but without a season on both sides, only while a release in the
+    video's count lands at its OWN number (`_lands_literally`: Seihantai's SweetSub at 0).
+    A seasonless second cour `- 01`..`- 12` against a folder `- 12`..`- 24` ties -12 and -11,
+    a guess, and `newest_offered` reads its top, 12, as the folder's count: every video was
+    *not found*. Nothing else says which count it is, so its files stay for the timing check."""
+    for episode, videos in by_episode.items():
+        for video in videos:
+            path = str(video.path)
+            cands = result.per_video.get(path)
+            if not cands:
+                continue
+            other = set(id(c) for c in cands
+                        if another_episode(c.info, c.stated, video.season, episode,
+                                           c.quality) is not None)
+            if not other:
+                continue
+            if any(id(c) not in other and (c.stated or _one_count(_numbered(c.info)[0], video.season))
+                   for c in cands):
+                result.per_video[path] = [c for c in cands if id(c) not in other]
+                continue
+            newest = newest_offered(result, video)
+            if newest is None or episode <= newest:
+                continue
+            literal = _lands_literally(result, video)
+            result.per_video[path] = [c for c in cands if id(c) not in other or not (
+                literal or (video.season is not None and _numbered(c.info)[0] == video.season))]
+
+
+def _lands_literally(result, video):
+    u"""hato 1.5.1 review -- does a release in `video`'s own partition and count land at its own
+    number (offset 0 alone)? -> bool. Then the folder counts the way the entry does, and a
+    video past the newest on offer is past it in that count (`_exact_first`)."""
+    season = getattr(video, "season", None)
+    return any(s.partition is not UNFITTED and s.partition == season and tuple(s.offsets) == (0,)
+               and _one_count(s.season, season) for s in result.groups)
 
 
 #: The opening words of a disputed part's `how` -- `_reason` reads them (one copy).

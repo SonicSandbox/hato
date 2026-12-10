@@ -77,7 +77,7 @@ import random
 import re
 import time
 from pathlib import Path
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 import requests
 from requests.adapters import BaseAdapter
@@ -262,6 +262,19 @@ def _file_url(file, entry_id=None):
         raise BadFileUrl("refused %s: its url belongs to entry %s, not entry %d -- %s"
                          % (label, segments[2], entry_id, url))
     return url
+
+
+def download_url(entry_id, name):
+    """-> jimaku's download url for `name` on entry `entry_id`, through `_file_url`'s guard.
+
+    ⭐ HATO-SUBS Fix C (2026-12-09): a file tried in an earlier run is remembered by its
+    entry and name (and hash), never by its url -- so a pick whose downloaded copy is
+    gone builds the same route the list gives (`/entry/<id>/download/<name>`, the name
+    percent-encoded as jimaku's own urls are) and downloads it again, unmetered."""
+    if type(entry_id) is not int or entry_id <= 0:
+        raise BadFileUrl("refused %s: entry %r is not a jimaku entry id" % (name, entry_id))
+    url = "https://%s/entry/%d/download/%s" % (HOST, entry_id, quote(name or "", safe=""))
+    return _file_url({"name": name, "url": url}, entry_id)
 
 
 #: ⭐ THE ONE FILE-URL GUARD, under a public name. `hato doctor` downloads through

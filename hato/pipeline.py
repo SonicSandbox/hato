@@ -82,12 +82,12 @@ from datetime import timedelta
 import tsubasa
 
 from hato import archives, cache as _cache, client as _client, episodes, formats, \
-    keep, paths, port, present, rank, tokens
+    keep, names, paths, port, present, rank, tokens
 from hato import connect
 from hato import relations as _relations
 from hato import untimed as _untimed
 from hato.cache import Cache
-from hato.resolution import Resolved, cache_key, identify
+from hato.resolution import CLOSE, Resolved, cache_key, identify
 
 #: The outcomes. The first four are `03-permissions.md`'s and `hato/state.py`'s;
 #: the last two are shapes a RUN has and a stored attempt does not.
@@ -119,6 +119,12 @@ LOW_CONFIDENCE_EXTRA = 2
 #: repointed at whichever works, so the price is paid once per show, ever.
 #: ⛔ Bounded so a title nobody has cannot walk the catalogue at 25 calls/60 s.
 ALTERNATE_ENTRIES = 2
+
+#: ⭐ HATO-SUBS (2026-12-09) -- how many entries TIED with a LOW CONFIDENCE pick
+#: `_settle_by_names` may list, looking for one that names this folder's videos
+#: exactly. Mushoku Tensei's right entry was the THIRD of four tied at 85. Each costs
+#: one metered `files` call, once per show (the cache is repointed at the one found).
+TIED_ENTRIES = 4
 
 #: ⭐ How many batch archives a show may open when `--archives` is on. ONE: they are
 #: the most expensive thing on an entry (One Piece's run to hundreds of megabytes for
@@ -313,9 +319,15 @@ class Attempted(object):
     so the SAME file can be offered to a person after this run is forgotten;
     the path is what a pick hands to `hato sync`. Both None when nothing was
     downloaded.
+
+    ⭐ HATO-SUBS (2026-12-09): `entry` -- the jimaku entry it came from, so a pick can
+    download it again when its copy is gone (Fix C); `other_episode` -- the file's own
+    episode when it is ANOTHER episode's file for this video (`episodes.another_episode`),
+    so the window never shows it as this one's (Fix B (c)). Set by `_candidates`.
     """
 
-    __slots__ = ("name", "outcome", "reason", "tsubasa", "bytes", "path", "digest")
+    __slots__ = ("name", "outcome", "reason", "tsubasa", "bytes", "path", "digest",
+                 "entry", "other_episode")
 
     def __init__(self, name, outcome, reason, result=None, size=0, path=None, digest=None):
         self.name = name
@@ -325,6 +337,8 @@ class Attempted(object):
         self.bytes = size
         self.path = path
         self.digest = digest
+        self.entry = None
+        self.other_episode = None
 
     @property
     def match_rate(self):
@@ -342,11 +356,16 @@ class Remembered(object):
     the counts, the report and the byte total all read it that way. `path` is the
     downloaded file as it sits now (`keep.remembered_file`), or None when it is
     gone; `when` is when it was tried.
+
+    ⭐ HATO-SUBS (2026-12-09): `entry` and `digest` -- what a pick needs to download the
+    SAME file again when `path` is None (Fix C); `other_episode` as `Attempted`'s.
     """
 
-    __slots__ = ("name", "outcome", "reason", "bytes", "match_rate", "path", "when")
+    __slots__ = ("name", "outcome", "reason", "bytes", "match_rate", "path", "when",
+                 "entry", "digest", "other_episode")
 
-    def __init__(self, name, outcome, reason, size, match_rate, path, when):
+    def __init__(self, name, outcome, reason, size, match_rate, path, when,
+                 entry=None, digest=None, other_episode=None):
         self.name = name
         self.outcome = outcome
         self.reason = reason
@@ -354,6 +373,9 @@ class Remembered(object):
         self.match_rate = match_rate
         self.path = path
         self.when = when
+        self.entry = entry
+        self.digest = digest
+        self.other_episode = other_episode
 
     def __repr__(self):
         return "<Remembered %r %s>" % (self.name[:48], self.outcome)
@@ -1009,6 +1031,7 @@ class _Run(object):
             show.api_calls += self.client.metered - before
         show.files_listed = len(files)
 
+        files = self._settle_by_names(show, needing, files)
         alignment = self._align(show, files, [v for v, _r in show.videos])
         alignment, files = self._escalate(show, needing, alignment, files)
         alignment, files = self._archives_pass(show, needing, alignment, files)
@@ -1391,7 +1414,7 @@ class _Run(object):
                                    if wait is not None else None)
             return VideoResult(video, SKIPPED, skip.reason, skip=NEGATIVE,
                                retry_after=skip.retry_after,
-                               tried_before=self._remembered(video_hash),
+                               tried_before=self._remembered(video_hash, video),
                                newest_offered=skip.newest_offered,
                                candidates_offered=None)
         if skip is not None:
@@ -2053,6 +2076,76 @@ class _Run(object):
 
     # -- the candidate loop -------------------------------------------------
 
+    def _settle_by_names(self, show, needing, files):
+        u"""⭐ A LOW CONFIDENCE TIE SETTLED BY THE VIDEOS' OWN NAMES. -> the files to align
+
+        🚨 HATO-SUBS, measured 2026-12-09 on Sonic's `Mushoku Tensei\\S01`: SubsPlease's
+        `Mushoku Tensei - 14 … 23` -- the first season's second half, named with no season
+        -- tie FOUR entries at 85 (seasons 2, 3 and 1, and *Part 2*), and jimaku's own order
+        picked season 2 (entry 1927). Entry 3547 (*Part 2*) lists `[SubsPlease] Mushoku
+        Tensei - 14 (1080p) [63A05157].ja.srt` -- the video's own name, CRC and all -- and was
+        never reached: season 2's files slid onto the videos, timing refused them, the
+        second chance stops at `ALTERNATE_ENTRIES` (one short), the resolution was dropped,
+        and the next run picked season 2 again.
+
+        ⭐ A file named EXACTLY as a video (`untimed.tier`'s `exact`) is the one proof no
+        numbering needs (15z, B1). So before any alignment: the pick names none of these
+        videos and a TIED runner-up names one -> that runner-up is the show, and the
+        resolution cache is repointed at it, as `_escalate` does.
+
+        ⚠ The guards, each what keeps it cheap: LOW CONFIDENCE only (a confident pick is
+        06 §2's ordinary partial entry); never a film; a pick that already names one of
+        these videos costs nothing; only entries tied with the pick (`CLOSE`), at most
+        `TIED_ENTRIES`, each one metered `files` call -- kept by `_entry_files` for this
+        run's escalations, and once per show (a cache hit carries no runners-up).
+        """
+        resolved = show.resolved
+        if (resolved is None or resolved.movie or not resolved.low_confidence
+                or not show.alternates):
+            return files
+        names = [os.path.basename(str(video.path)) for video, _r in needing]
+        # ⛔ No video with a provider (`Show - 15.mkv`): `tier`'s exact needs one, so no
+        # listing could name a video -- listing the tied would be metered calls for nothing.
+        if not any(_untimed.provider(name) is not None for name in names):
+            return files
+        if _untimed.named_exactly(names, [f.get(u"name") for f in files]):
+            return files
+        tied = [c for c in show.alternates
+                if resolved.score - c.score <= CLOSE][:TIED_ENTRIES]
+        before = self.client.metered
+        try:
+            for cand in tied:
+                try:
+                    other = self._entry_files(cand.id)
+                except _STOPPERS:
+                    raise
+                except (_client.EntryNotFound,) + _SHOW_FAILURES:
+                    continue
+                named = _untimed.named_exactly(names, [f.get(u"name") for f in other])
+                if not named:
+                    continue
+                was = show.resolved
+                # ⚠ `cand.source`, as `_escalate` says: `Resolved` checks it against a closed
+                # vocabulary; that it was a runner-up is said in the note, for a person.
+                show.resolved = Resolved(cand.id, cand.name, False, cand.score,
+                                         True, cand.source, None)
+                self.resolutions.put(cache_key(show.title, show.season, show.year),
+                                     show.resolved)
+                # ⚠ The entry chosen is no runner-up now: left in, the second chances
+                # (`_escalate`, `_retry_on_another_entry`) would spend one of their
+                # `ALTERNATE_ENTRIES` listing it against itself (review, 2026-12-09).
+                show.alternates = [c for c in show.alternates if c.id != cand.id]
+                show.notes.append(
+                    u"Entry %d (%s) names none of the videos here; %d (%s), tied with it in "
+                    u"the search, names %d of them exactly. That is what this show is now "
+                    u"remembered as."
+                    % (was.entry_id, was.entry_name, cand.id, cand.name, len(named)))
+                show.files_listed = len(other)
+                return other
+        finally:
+            show.api_calls += self.client.metered - before
+        return files
+
     def _escalate(self, show, needing, alignment, files):
         u"""A LOW CONFIDENCE entry that holds NOTHING: try the next one. -> (alignment, files)
 
@@ -2319,7 +2412,7 @@ class _Run(object):
         # after this run has recorded its first entry's refusals, and a first-ever
         # success then said *"found on a retry"* (ADVERSARY 2026-09-22 F14).
         if video_hash not in self._earlier:
-            self._earlier[video_hash] = self._remembered(video_hash)
+            self._earlier[video_hash] = self._remembered(video_hash, video)
         earlier = self._earlier[video_hash]
         # ⭐ RUNBOOK 8f -- the newest episode on offer, from the alignment in hand:
         # no request, nothing downloaded. Both endings that WAIT record it.
@@ -2397,6 +2490,10 @@ class _Run(object):
         attempts, downloaded = [], 0
         for cand in fresh[:cap]:
             attempt, blob = self._try(video, root, entry, cand)
+            attempt.entry = entry
+            attempt.other_episode = episodes.another_episode(cand.info, cand.stated,
+                                                             video.season, video.episode,
+                                                             cand.quality)
             attempts.append(attempt)
             downloaded += attempt.bytes
             if attempt.outcome != CONFIDENT:
@@ -2634,7 +2731,7 @@ class _Run(object):
             self._hashes[key] = _cache.video_hash(path)
         return self._hashes[key]
 
-    def _remembered(self, video_hash):
+    def _remembered(self, video_hash, video):
         u"""-> (Remembered, ...) every candidate tried for this video since it
         last succeeded, each with its file as it is on disk NOW (RUNBOOK 8d).
 
@@ -2642,12 +2739,8 @@ class _Run(object):
         nothing is downloaded -- a file that is gone is offered with no path, and
         the window says so rather than committing something else.
         """
-        return tuple(
-            Remembered(row.jimaku_filename, row.outcome, row.reason,
-                       row.jimaku_size or 0, row.match_rate,
-                       keep.remembered_file(row, self.lang, self.cache),
-                       row.attempted_at)
-            for row in self.db.candidates(video_hash, self.lang))
+        return remembered(self.db.candidates(video_hash, self.lang), self.lang, self.cache,
+                          getattr(video, "season", None), getattr(video, "episode", None))
 
     def _record(self, video, video_hash, entry, filename, size, last_modified,
                 outcome, reason, output_path=None, kept_path=None,
@@ -2665,6 +2758,43 @@ class _Run(object):
             outcome=outcome, reason=reason, output_path=output_path,
             kept_path=kept_path, match_rate=match_rate, untimed=untimed,
             written_size=written_size, written_mtime_ns=written_mtime_ns)
+
+
+def read_tried(names_tried, cache):
+    u"""-> {name: tsubasa's reading} for tried files' names, in ONE tsubasa scan (zero-byte
+    stubs in a cache work folder, no request). ⛔ A label, never a failure: {} on any error."""
+    wanted = sorted(set(n for n in names_tried if n))
+    if not wanted:
+        return {}
+    try:
+        with cache.workdir(u"tried") as work:
+            return dict((i.name, i) for i in names.read_names(wanted, work))
+    except Exception:                                # noqa: BLE001 -- a label, never a failure
+        return {}
+
+
+def remembered(rows, lang, cache, season, episode, read=None):
+    u"""State-DB attempt rows -> (Remembered, ...), each with its file as it is on disk
+    NOW (RUNBOOK 8d). ⭐ ONE MAPPING: a live run (`_Run._remembered`) and `hato problems`
+    both read it (it was two copies).
+
+    ⭐ HATO-SUBS -- each with its entry and digest (Fix C), and `other_episode`: the
+    file's own episode when it is ANOTHER episode's for a video of `season` / `episode`
+    (Fix B (c)). The names are read by tsubasa once per call, as zero-byte stubs in a
+    cache work folder (`read_tried`) -- no request. `read`: those readings already made
+    (`hato problems` reads every row's names in ONE scan: Rule 4). ⛔ Reads only."""
+    rows = list(rows)
+    if read is None:
+        read = (read_tried([r.jimaku_filename for r in rows], cache)
+                if rows and episode is not None else {})
+    return tuple(
+        Remembered(row.jimaku_filename, row.outcome, row.reason,
+                   row.jimaku_size or 0, row.match_rate,
+                   keep.remembered_file(row, lang, cache), row.attempted_at,
+                   entry=row.jimaku_entry, digest=row.subtitle_hash,
+                   other_episode=episodes.another_episode(read.get(row.jimaku_filename), None,
+                                                          season, episode))
+        for row in rows)
 
 
 def _key(path):

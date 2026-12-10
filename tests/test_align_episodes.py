@@ -829,15 +829,27 @@ def test_sonics_iruma_s4_23_the_fit_slides_and_the_newest_offered_is_still_22(tm
     videos land, and with the folder one episode ahead of every release, a shift
     of -1 lands three videos where the true 0 lands two. Read off that placement
     the release "offers 23" and the highlight could never fire.
+
+    ⭐ HATO-SUBS Fix B (2026-12-09) -- THE CONTROL CHANGED. NanakoRaws is no longer slid:
+    it lands 21 and 22 at their own numbers and 23 is past its newest, so it sits at 0
+    (`_behind`). Amazon (01-20) lands nothing at 0 and is still GUESSED at negative
+    offsets -- the placement this formula must not read -- but its E20 and E03 are no
+    longer offered to 23: 23 is past the newest on offer, so no other episode's file of
+    season 4 is (`_exact_first`), and 21 and 22 are offered only their own.
     """
     files = (nanako(u"Mairimashita! Iruma-kun", 4, range(1, 23))
              + amazon(u"魔入りました！入間くん", 4, range(1, 21)))
     a, videos, newest = newest_by_episode(
         tmp_path, files, subsplease(u"Mairimashita! Iruma-kun", 4, (21, 22, 23)))
     v23 = [v for v in videos if v.episode == 23][0]
-    slid = [n for n in offered(a, v23) if u"E23" not in n]
-    assert slid, (u"the control: the fit did not slide here, so this check proves nothing "
-                  u"-- offered to 23: %s" % offered(a, v23))
+    slid = [g for g in a.groups if any(d < 0 for d in g.offsets)]
+    assert slid, (u"the control: no release was placed at a negative offset here, so this "
+                  u"check proves nothing -- %r" % a.groups)
+    assert [g.offsets for g in a.groups if u"NanakoRaws" in g.group] == [(0,)], a.groups
+    assert offered(a, v23) == [] and str(v23.path) in a.not_found, offered(a, v23)
+    for v in videos:
+        if v.episode != 23:
+            assert [episodes._numbered(c.info)[1] for c in a.per_video[str(v.path)]] == [v.episode]
     assert newest == {21: 22, 22: 22, 23: 22}, (
         u"the newest episode on offer is 22 -- read off the slid placement it says %r" % newest)
 
@@ -1035,14 +1047,18 @@ def test_a_first_season_folder_reads_an_absolute_release_at_its_own_number(tmp_p
     an absolute release against a season-1 folder one episode ahead of it is
     the slide, read at its own number -- 11 is on offer, 12 probably is not. Read
     as another count, its two guessed offsets proved nothing and the late
-    episode was never said."""
+    episode was never said.
+
+    ⭐ HATO-SUBS Fix B (2026-12-09) -- THE CONTROL CHANGED: the release was guessed
+    between two offsets (-10 and -1: 11 got E01 and E10, never its own E11); it now lands
+    11 at its own number and is behind on 12 (`_behind`), so it sits at 0 alone."""
     files = [file_dict(u"[Erai-raws] Tetsunabe no Jan! - %02d [1080p].ass" % n)
              for n in range(1, 12)]
     a, videos, newest = newest_by_episode(
         tmp_path, files, subsplease(u"Tetsunabe no Jan!", 1, (11, 12)))
     placed = [s for s in a.groups if s.season is None]
-    assert placed and len(placed[0].offsets) == 2, (
-        u"the control: the absolute release is not guessed between two offsets -- %r" % a.groups)
+    assert placed and placed[0].offsets == (0,), (
+        u"the control: the absolute release is not placed at its own number -- %r" % a.groups)
     assert newest[12] == 11, (
         u"a season-1 folder read an absolute release as another count: %r" % newest)
 
@@ -1421,13 +1437,24 @@ def test_a_stated_part_wins_a_dispute_it_has_less_support_in(tmp_path, season):
              for c in a.per_video.get(str(v.path), ())
              if _placeable(c) and _true_absolute(c.info, season) != v.episode]
     assert wrong == [], wrong
+    # ⚠ AMENDED HATO-SUBS Fix B (2026-12-09, Sonic: never offer another episode's file as
+    # this one's): this asserted the slid `第34話` was still OFFERED to 29, ranked after the
+    # stated S02E01. Both 29 and 第34話 are seasonless -- one count, another number -- so a
+    # video whose own episode is on the entry (29, 30: the stated S02E01 / E02) is now
+    # offered it ALONE (`_exact_first`). The dispute still decides the rest: where no
+    # release has the video's episode (31, 32), the slid part is still only a `guess`.
     for v in videos:
         ranked = [r.candidate for r in rank.rank(a.per_video.get(str(v.path), ())).ordered]
         right = [i for i, c in enumerate(ranked) if _true_absolute(c.info, season) == v.episode]
         slid = [(i, c.name, c.quality) for i, c in enumerate(ranked)
                 if _true_absolute(c.info, season) != v.episode]
-        assert slid and all(q == u"guess" for _i, _n, q in slid), (v.episode, slid)
-        assert not right or max(right) < min(i for i, _n, _q in slid), (v.episode, slid)
+        if right:
+            assert slid == [], (v.episode, slid)
+        else:
+            assert slid and all(q == u"guess" for _i, _n, q in slid), (v.episode, slid)
+    # (sorted: `videos` is the folder listing's order, sorted on NTFS only -- red on Linux)
+    assert sorted(v.episode for v in videos if any(_true_absolute(c.info, season) == v.episode
+                                                   for c in a.per_video.get(str(v.path), ()))) == [29, 30]
 
 
 @pytest.mark.parametrize("numbers", [[29, 30, 31], [30, 31, 32]])
@@ -1684,3 +1711,255 @@ def test_16z_a7_names_that_disagree_with_themselves_silence_the_list_too(tmp_pat
            for c in a.per_video.get(str(v.path), ()) if _stated(c)]
     assert got == [], got
     assert [n for n in a.notes if u"two different starts" in n and u"anime-relations" in n], a.notes
+
+
+# ---------------------------------------------------------------------------
+# ⭐ HATO-SUBS Fix B (2026-12-09) -- the exact episode first, across releases; a
+# same-count release is never slid past an episode it does not have yet
+# ---------------------------------------------------------------------------
+# Sonic's *Sasaki to Pii-chan S2 - 08*: six tries, every one ANOTHER episode's file
+# (E03 x3, E04, E05, E07), made 2026-12-01..05 -- before E08 reached jimaku (ABEMA,
+# 12-07). His words, 12-09: the episode "was out for one and not for the other".
+# The recorded list is entry 12751 as of 12-09; `last_modified` replays earlier days.
+
+SASAKI = json.loads((ROOT / "tests" / "fixtures" / "sasaki" / "entries_12751_files.json")
+                    .read_text(encoding="utf-8"))
+#: Sonic's own SubsPlease names (CRCs from his folder; 03 and 07 are not on it, so theirs
+#: are made up in the same shape).
+SASAKI_CRC = {1: u"3D2F718F", 2: u"7CB223ED", 3: u"00000003", 4: u"DA115ABE",
+              5: u"CC78D621", 6: u"75F8202B", 7: u"00000007", 8: u"A203D605"}
+
+
+def sasaki_videos(numbers, season=u"S2 "):
+    return [u"[SubsPlease] Sasaki to Pii-chan %s- %02d (1080p) [%s].mkv" % (season, n, SASAKI_CRC[n])
+            for n in numbers]
+
+
+def sasaki_on(day):
+    u"""Entry 12751's list as it stood at the start of `day` (YYYY-MM-DD)."""
+    return [f for f in SASAKI if f["last_modified"] < day]
+
+
+def file_episodes(alignment, video):
+    u"""-> sorted (file episode, release) offered to `video`."""
+    return sorted((episodes._numbered(c.info)[1], c.group)
+                  for c in alignment.per_video.get(str(video.path), ()))
+
+
+def by_ep(videos):
+    return dict((v.episode, v) for v in videos)
+
+
+def test_sasaki_s2_08_out_for_one_release_takes_that_release_and_no_other_episodes_file(tmp_path):
+    u"""🚨 Fix B (a), Sonic's words: E08 was out on ABEMA and not on U-NEXT or Amazon.
+    The folder {03, 07, 08} on 12-08: ABEMA fits at 0, but U-NEXT (01-06) slid to -2 and
+    Amazon (01-04) to -4, so 08 was offered U-NEXT's E06 and Amazon's E04 beside ABEMA's
+    own E08 -- and 03 got U-NEXT's E01 though U-NEXT has E03. The exact episode, where any
+    release has it, is the only one offered."""
+    videos = by_ep(stubs(tmp_path / "v", sasaki_videos((3, 7, 8))))
+    a = episodes.align(sasaki_on(u"2026-12-08"), list(videos.values()), workdir=tmp_path / "w")
+    for ep, video in videos.items():
+        got = file_episodes(a, video)
+        assert got and all(e == ep for e, _g in got), (ep, got)
+    assert sorted(g for _e, g in file_episodes(a, videos[8])) == [u"WEBRip.ABEMA.ja[cc]"]
+    assert len(file_episodes(a, videos[3])) == 3, file_episodes(a, videos[3])
+
+
+def test_sasaki_s2_08_before_it_is_out_waits_and_nothing_slides(tmp_path):
+    u"""🚨 Fix B (b): 12-06, no release has E08. Offset 0 lands 03 and 07 on every release
+    that has them, and 08 is past every release's newest -- so no release slides (they slid
+    to -2/-1, -2 and -4 and EVERY video got another episode's file), 08 is offered nothing
+    and its newest on offer is 07: *probably not out yet*."""
+    videos = by_ep(stubs(tmp_path / "v", sasaki_videos((3, 7, 8))))
+    a = episodes.align(sasaki_on(u"2026-12-06"), list(videos.values()), workdir=tmp_path / "w")
+    assert [e for e, _g in file_episodes(a, videos[3])] == [3, 3, 3], file_episodes(a, videos[3])
+    assert [e for e, _g in file_episodes(a, videos[7])] == [7], file_episodes(a, videos[7])
+    assert str(videos[8].path) in a.not_found, file_episodes(a, videos[8])
+    assert episodes.newest_offered(a, videos[8]) == 7
+    assert all(g.offsets in ((0,), ()) for g in a.groups), [(g.group, g.offsets) for g in a.groups]
+    # ⭐ HATO-SUBS s5 (mutant B9): how each was held at 0 is what `rank` reads -- ABEMA lands
+    # 03 AND 07 at their own numbers (an overlap); U-NEXT and Amazon land 03 alone, the soft
+    # spot of one number, and say `literal`, never an overlap they did not show
+    assert dict((g.group, g.quality) for g in a.groups) == {
+        u"WEBRip.ABEMA.ja[cc]": u"overlap", u"WEBRip.U-NEXT.ja[cc]": u"literal",
+        u"WEBRip.Amazon.ja-jp[sdh]": u"literal"}, [(g.group, g.quality) for g in a.groups]
+
+
+def test_sasaki_s2_01_02_08_the_folder_on_his_disk_is_literal_before_and_after(tmp_path):
+    u"""The guard: Sonic's own S2 folder shape {01, 02, 08}. Literal before E08 (08 waits,
+    newest 07) and after (08 gets ABEMA's E08) -- the fix changes nothing that was right."""
+    for day, eight in ((u"2026-12-06", None), (u"2026-12-08", [(8, u"WEBRip.ABEMA.ja[cc]")])):
+        videos = by_ep(stubs(tmp_path / day / "v", sasaki_videos((1, 2, 8))))
+        a = episodes.align(sasaki_on(day), list(videos.values()), workdir=tmp_path / day / "w")
+        for ep in (1, 2):
+            assert [e for e, _g in file_episodes(a, videos[ep])] == [ep] * 3, (day, ep)
+        if eight is None:
+            assert str(videos[8].path) in a.not_found
+            assert episodes.newest_offered(a, videos[8]) == 7
+        else:
+            assert file_episodes(a, videos[8]) == eight
+
+
+def test_a_season_2_release_is_never_held_at_its_number_for_a_seasonless_folder(tmp_path):
+    u"""⛔ HATO-SUBS s5 (mutant B4): Fix B (b) holds a release at its own numbers only in the
+    video's OWN count. Entry 12751 as of 11-20 (ABEMA S02E01-06, U-NEXT 01-03, Amazon 01-04)
+    against Sonic's names without the `S2`: `- 03` may be the absolute count's 03 -- season
+    1's -- so ABEMA's `S02E03` is not its own episode, and `its literal number lands` is
+    never said of it; the fit decides, as before Fix B."""
+    videos = by_ep(stubs(tmp_path / "v", sasaki_videos((3, 7, 8), season=u"")))
+    a = episodes.align(sasaki_on(u"2026-11-20"), list(videos.values()), workdir=tmp_path / "w")
+    abema, = [g for g in a.groups if g.group == u"WEBRip.ABEMA.ja[cc]"]
+    assert abema.offsets != (0,), (abema.offsets, abema.quality)   # the fit's, as before Fix B
+    assert not [g for g in a.groups if u"its literal number lands" in (g.how or u"")], [
+        (g.group, g.how) for g in a.groups]
+
+
+def test_a_seasonless_folder_one_past_a_release_keeps_its_literal_episode(tmp_path):
+    u"""Fix B (b) without a season: `Show - 07, 08` against a release 01-07. The fit slid
+    (ties -6..-1, guessed -6 and -1), so 07 was offered E01 and E06 and never its own E07."""
+    files = [file_dict(u"[Erai-raws] Tetsunabe no Jan! - %02d [1080p].ass" % n) for n in range(1, 8)]
+    videos = by_ep(stubs(tmp_path / "v", [u"[SubsPlease] Tetsunabe no Jan! - %02d (1080p) "
+                                          u"[ABCD1234].mkv" % n for n in (7, 8)]))
+    a = episodes.align(files, list(videos.values()), workdir=tmp_path / "w")
+    assert [e for e, _g in file_episodes(a, videos[7])] == [7], file_episodes(a, videos[7])
+    assert str(videos[8].path) in a.not_found, file_episodes(a, videos[8])
+
+
+def test_a_release_that_starts_late_keeps_its_literal_episodes(tmp_path):
+    u"""🚨 Fix B (b) at the other end (HATO-SUBS s4; found by `test_pipeline`'s
+    `test_15_a_guessed_episode_is_never_placed_by_its_name`): the recorded entry 11407
+    with NanakoRaws' 01 left out. Videos 01-03: offset 0 lands 02 and 03, and +1 ... +10
+    each land all three -- a tie, so the fit guessed +1 and offered E03 for 02 and E04
+    for 03. The release starts late: 02 and 03 get their own, 01 nothing from it."""
+    files = [f for f in json.loads((API / "entries_11407_files.json").read_text(encoding="utf-8"))
+             if not f["name"].startswith(u"[NanakoRaws] Seihantai na Kimi to Boku - 01 ")]
+    videos = by_ep(stubs(tmp_path / "v", [u"[NanakoRaws] Seihantai na Kimi to Boku - %02d "
+                                          u"(TBS 1080p HEVC AAC).mkv" % n for n in (1, 2, 3)]))
+    a = episodes.align(files, list(videos.values()), workdir=tmp_path / "w")
+    nanako, = [g for g in a.groups if g.group == u"NanakoRaws"]
+    assert nanako.offsets == (0,), (nanako.offsets, nanako.quality, nanako.how)
+    for ep in (2, 3):
+        mine = [e for e, g in file_episodes(a, videos[ep]) if g == u"NanakoRaws"]
+        assert mine and set(mine) == {ep}, (ep, file_episodes(a, videos[ep]))
+    assert [g for _e, g in file_episodes(a, videos[1]) if g == u"NanakoRaws"] == []
+    # ⛔ every video still has every other release's own episode
+    assert all(e == ep for ep, v in videos.items() for e, _g in file_episodes(a, v))
+
+
+def test_a_release_that_starts_late_is_held_even_when_one_slide_lands_more(tmp_path):
+    u"""🚨 HATO-SUBS s5 (mutant B10 survived: no test told a unique slide from a tie). Entry
+    11407 as it stood on 2026-03-17: NanakoRaws had 07-10 -- its 01-06 came on 06-24 -- so it
+    STARTED LATE. Videos 06-09: offset 0 lands 07, 08 and 09, and +1 alone lands all four.
+    The tie rule kept that one slide as the fit's evidence, and 06-09 were each offered
+    NanakoRaws' NEXT episode, unlabelled (a higher number by a `range` fit), beside
+    SweetSub's own. Its numbers are its episodes (the later 01-06 prove it): held at 0 while
+    offset 0 lands at least half of the slide, tie or not -- a second cour `S2 13-24`
+    against `S2 01-13` still slides (`…numbering_on_through_the_season…`)."""
+    files = [f for f in json.loads((API / "entries_11407_files.json").read_text(encoding="utf-8"))
+             if f["last_modified"] < u"2026-03-17"]
+    videos = by_ep(stubs(tmp_path / "v", [u"[NanakoRaws] Seihantai na Kimi to Boku - %02d "
+                                          u"(TBS 1080p HEVC AAC).mkv" % n for n in (6, 7, 8, 9)]))
+    a = episodes.align(files, list(videos.values()), workdir=tmp_path / "w")
+    nanako, = [g for g in a.groups if g.group == u"NanakoRaws"]
+    assert sorted(nanako.episodes) == [7, 8, 9, 10], u"the control: NanakoRaws 07-10 on 03-17"
+    assert nanako.offsets == (0,), (nanako.offsets, nanako.quality, nanako.how)
+    for ep, video in videos.items():
+        got = file_episodes(a, video)
+        assert got and all(e == ep for e, _g in got), (ep, got)
+    assert [g for _e, g in file_episodes(a, videos[6]) if g == u"NanakoRaws"] == []
+
+
+@pytest.mark.parametrize("named", [
+    u"[NanakoRaws] Seihantai na Kimi to Boku - %02d (TBS 1080p HEVC AAC).mkv",
+    u"Seihantai.na.Kimi.to.Boku.S01E%02d.1080p.NF.WEB-DL.AAC2.0.H.264.mkv"],
+    ids=["seasonless", "S01"])
+def test_an_episode_not_out_yet_is_offered_no_other_episodes_file_season_written_or_not(
+        tmp_path, named):
+    u"""🚨 HATO-SUBS s5 (mutants A5, A6 survived: no test had a video past the newest without a
+    season on both sides). Entry 11407 as it stood on 2026-03-17: every release's newest was
+    10 (11 came on 03-23). Videos 09, 10, 11: 09 and 10 get their own; Nekomoe (07-08) lands
+    nothing at 0 and was GUESSED onto them, so 11 -- not out yet -- was offered its E08 and
+    E09, because the guard wanted a season written on the video AND the file. Fix B (b):
+    nothing on the entry is 11 yet, so it waits as *probably not out yet*."""
+    files = [f for f in json.loads((API / "entries_11407_files.json").read_text(encoding="utf-8"))
+             if f["last_modified"] < u"2026-03-17"]
+    videos = by_ep(stubs(tmp_path / "v", [named % n for n in (9, 10, 11)]))
+    a = episodes.align(files, list(videos.values()), workdir=tmp_path / "w")
+    assert [g.quality for g in a.groups if g.group.startswith(u"Nekomoe")] == [u"guess"], (
+        u"the control: Nekomoe is no longer guessed here, so this proves nothing")
+    for ep in (9, 10):
+        got = file_episodes(a, videos[ep])
+        assert got and all(e == ep for e, _g in got), (ep, got)
+    assert file_episodes(a, videos[11]) == [] and str(videos[11].path) in a.not_found, (
+        file_episodes(a, videos[11]))
+    assert episodes.newest_offered(a, videos[11]) == 10
+
+
+def test_a_seasonless_release_whose_whole_run_fits_elsewhere_still_slides(tmp_path):
+    u"""⛔ The guard on (b) without a season: a seasonless 01-12 against videos 12-23 is
+    most likely another count (a second cour numbered from 1), and its WHOLE run lands at
+    -11. Offset 0 landing 12 alone is the numbers coinciding -- the range fit stands."""
+    files = [file_dict(u"[Erai-raws] Mushoku Tensei - %02d [1080p].ass" % n) for n in range(1, 13)]
+    videos = by_ep(stubs(tmp_path / "v", [u"[SubsPlease] Mushoku Tensei - %02d (1080p) "
+                                          u"[ABCD1234].mkv" % n for n in range(12, 24)]))
+    a = episodes.align(files, list(videos.values()), workdir=tmp_path / "w")
+    assert [g.offsets for g in a.groups] == [(-11,)], [(g.group, g.offsets) for g in a.groups]
+    assert file_episodes(a, videos[23]) == [(12, u"Erai-raws")]
+    # ⭐ and it is the same episode in another count, never labelled *ep 12's file*
+    c, = a.per_video[str(videos[23].path)]
+    assert episodes.another_episode(c.info, c.stated, None, 23, c.quality) is None, c.quality
+
+
+@pytest.mark.parametrize("folder, release, tied", [
+    (range(12, 25), range(1, 13), (-12, -11)),   # the folder also holds the first cour's last
+    (range(13, 25), range(1, 12), (-13, -12))],  # the second cour still airing: 01-11 out
+    ids=["12-24 vs 01-12", "13-24 vs 01-11"])
+def test_a_seasonless_second_cour_that_ties_keeps_its_files(tmp_path, folder, release, tied):
+    u"""🚨 hato 1.5.1 review of HATO-SUBS s5 (A5 / A6 dropped the season guard in
+    `_exact_first`): a seasonless second cour counted from 1 whose run is not the folder's
+    length ties two offsets -- a guess. `newest_offered` reads its top (12, or 11) in the
+    folder's count, so every video looked past the newest on offer and lost every file: the
+    whole folder *not found*, where 1.5.0 let the timing check choose. With no release landing
+    at its own number nothing says which count the folder is in: the files stay. Seihantai 11
+    (the test above), where releases do land at 0, still waits."""
+    files = [file_dict(u"[Erai-raws] Mushoku Tensei - %02d [1080p].ass" % n) for n in release]
+    videos = by_ep(stubs(tmp_path / "v", [u"[SubsPlease] Mushoku Tensei - %02d (1080p) "
+                                          u"[ABCD1234].mkv" % n for n in folder]))
+    a = episodes.align(files, list(videos.values()), workdir=tmp_path / "w")
+    assert [(g.offsets, g.quality) for g in a.groups] == [(tied, u"guess")], [
+        (g.group, g.offsets, g.quality) for g in a.groups]   # the control: the shape it guards
+    for ep in folder:
+        if ep - 12 in release:
+            got = [e for e, _g in file_episodes(a, videos[ep])]
+            assert ep - 12 in got and str(videos[ep].path) not in a.not_found, (ep, got)
+
+
+def test_another_episode_reads_the_count_from_how_the_file_was_placed(tmp_path, reading):
+    u"""🚨 HATO-SUBS s4, the 6 Frieren reds: entry 11446's Netflix writes `S02E29` for
+    season 2's FIRST episode -- a season's name over the absolute count. Read as one count
+    with the folder's `S2 - 01`, Fix B called it another episode's file and dropped the
+    right one (5 tests: every release offered, pooling, the fingerprint defect, the lone
+    video's position, the budget). Names are the captures' own, read by tsubasa."""
+    netflix, = [i for n, i in reading.items() if u".Netflix." in n and i.episode == 29]
+    assert (netflix.season, netflix.episode) == (2, 29), "the harm: season 2, absolute number"
+    for placed in (u"range", u"overlap", u"position", None):
+        assert episodes.another_episode(netflix, None, 2, 1, placed) is None, placed
+    assert episodes.another_episode(netflix, None, 2, 1, u"guess") == 29
+    # ⭐ Sasaki: a LOWER number of the written season is another episode, however placed --
+    # U-NEXT 01-06 lands {07, 08} at -2 as an overlap; a remembered row (None) too
+    sasaki, = [i for i in names.read_names(
+        [u"佐々木とピーちゃん.S02E06.宴と縁.WEBRip.U-NEXT.ja[cc].srt"], tmp_path / "r")]
+    for placed in (u"overlap", u"guess", u"position", None):
+        assert episodes.another_episode(sasaki, None, 2, 8, placed) == 6, placed
+    assert episodes.another_episode(sasaki, None, 2, 8, u"range") is None   # a second cour
+    assert episodes.another_episode(sasaki, u"names", 2, 8, u"overlap") is None   # stated
+    assert episodes.another_episode(sasaki, None, 2, 6, u"overlap") is None       # its own
+    assert episodes.another_episode(sasaki, None, None, 8, None) is None    # another count
+    # ⛔ HATO-SUBS s5 (mutant N2): another count stays another count however the fit placed
+    # the file -- a season-2 file for a seasonless or a season-3 video is never *ep 06's file*
+    for other_count in (None, 3):
+        assert episodes.another_episode(sasaki, None, other_count, 8, u"overlap") is None, other_count
+    # ⛔ seasonless on one side, no placement: nothing says the counts are one
+    cour, = names.read_names([u"[Erai-raws] Mushoku Tensei - 12 [1080p].ass"], tmp_path / "c")
+    assert episodes.another_episode(cour, None, None, 23, None) is None
+    assert episodes.another_episode(cour, None, None, 23, u"guess") == 12

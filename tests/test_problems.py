@@ -546,9 +546,14 @@ def test_one_scan_per_folder_not_per_video(lab, monkeypatch):
     monkeypatch.setattr(tsubasa, "scan", counting)
     rows = lab.rows()
     assert len(rows) == 4 and all(row["episode"] for row in rows), "the control: 4, all read"
-    assert len(folders) == 2, (
+    # ⚠ AMENDED HATO-SUBS (2026-12-09): the tried files' names are read too (`other_episode`,
+    # the card's *ep 03's file*), as stubs -- a scan with no `videos`. ONCE for the whole
+    # list (`pipeline.read_tried`); it was once per row (6 scans here) until s4's run.
+    videos = [f for f in folders if f is not None]
+    assert len(videos) == 2, (
         "tsubasa.scan ran %d times for 4 videos in 2 folders -- ONE per folder "
-        "(spec/00-INDEX.md Rule 4: is every unit of work necessary?)" % len(folders))
+        "(spec/00-INDEX.md Rule 4: is every unit of work necessary?)" % len(videos))
+    assert len(folders) - len(videos) <= 1, folders
 
 
 def test_rows_are_in_title_season_episode_order(lab):

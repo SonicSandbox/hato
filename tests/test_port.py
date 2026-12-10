@@ -806,3 +806,156 @@ def test_the_fetch_loop_never_forces(tmp_path):
     source = (ROOT / "hato" / "pipeline.py").read_text(encoding="utf-8")
     assert "force=True" not in source and "force=self" not in source.replace(
         "force=self.s.force or self.s.retry_now", "")
+
+
+# ---------------------------------------------------------------------------
+# ⭐ HATO-SUBS Fix C (2026-12-09) -- a pick whose downloaded copy is gone still works
+# ---------------------------------------------------------------------------
+# Sonic's *[HorribleSubs] 3-gatsu no Lion - 31*: one candidate, 77 %, drawn dashed and
+# dead under *Click one to use it* -- its copy was no longer in hato's cache. The click
+# now runs `hato sync --fetch`: the same file from jimaku, its hash checked, then used.
+
+VCB_31 = u"[VCB-Studio] Sangatsu no Lion [31][Ma10p_1080p][x265_flac].srt"
+
+
+class _Jimaku(object):
+    u"""A JimakuClient stand-in: one answer per download, every url it was asked for."""
+    asked = []
+    answer = None
+
+    def __init__(self, key, session=None):
+        pass
+
+    def download(self, file):
+        from hato import client
+        type(self).asked.append(client.file_url(file))
+        if isinstance(type(self).answer, Exception):
+            raise type(self).answer
+        return type(self).answer
+
+
+def _fetch_pick(capsys, monkeypatch, tmp_path, video, digest, answer, force=True):
+    import json
+    from hato import cli, client, credentials
+    from hato.gui import run as gui_run
+    monkeypatch.setattr(client, "JimakuClient", _Jimaku)
+    monkeypatch.setattr(credentials, "resolve_key",
+                        lambda *a, **k: credentials.Key(u"x" * 32, u"test"))
+    monkeypatch.setenv("HATO_CACHE", str(tmp_path / u"cache-root"))
+    config_file = tmp_path / u"config.toml"
+    config_file.write_text(u"", encoding="utf-8")
+    monkeypatch.setenv("HATO_CONFIG", str(config_file))
+    _Jimaku.asked, _Jimaku.answer = [], answer
+    argv = gui_run.argv_for_pair(video, None, force=force, fetch=(2970, VCB_31, digest))
+    code = cli.main(argv[len(gui_run.cli_argv()):])
+    out = capsys.readouterr().out
+    return code, [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+def test_3gatsu_31_a_pick_whose_copy_is_gone_downloads_the_same_file_and_uses_it(
+        tmp_path, capsys, monkeypatch):
+    from hato import cache
+    media = _media.build(tmp_path)
+    data = media.subtitle.read_bytes()
+    code, (answer,) = _fetch_pick(capsys, monkeypatch, tmp_path, media.video,
+                                  cache.content_hash(data), data)
+    assert code == 0 and answer[u"written"] is True, answer
+    assert _Jimaku.asked == [u"https://jimaku.cc/entry/2970/download/"
+                             u"%5BVCB-Studio%5D%20Sangatsu%20no%20Lion%20%5B31%5D"
+                             u"%5BMa10p_1080p%5D%5Bx265_flac%5D.srt"], _Jimaku.asked
+    assert Path(answer[u"subtitle"]).read_bytes() == data
+
+
+def test_a_pick_jimaku_no_longer_has_says_gone_and_writes_nothing(tmp_path, capsys,
+                                                                  monkeypatch):
+    from hato import client
+    media = _media.build(tmp_path)
+    code, (answer,) = _fetch_pick(capsys, monkeypatch, tmp_path, media.video, None,
+                                  client.DownloadNotFound(u"gone", status=404))
+    assert code == 1 and answer[u"gone"] is True and answer[u"written"] is False, answer
+    assert u"no longer has" in answer[u"reason"]
+    assert not list(media.media_dir.glob(u"*.srt"))
+
+
+def test_a_pick_whose_file_was_uploaded_again_is_not_used(tmp_path, capsys, monkeypatch):
+    u"""⛔ Another file under the same name (another hash) is not the one tried: said
+    `changed`, nothing kept in the cache, nothing written."""
+    media = _media.build(tmp_path)
+    code, (answer,) = _fetch_pick(capsys, monkeypatch, tmp_path, media.video, u"0" * 64,
+                                  media.subtitle.read_bytes())
+    assert code == 1 and answer[u"changed"] is True, answer
+    assert not list((tmp_path / u"cache-root").rglob(u"*.srt"))
+    assert not list(media.media_dir.glob(u"*.srt"))
+
+
+def test_a_copy_back_in_the_cache_is_used_with_no_download(tmp_path, capsys, monkeypatch):
+    from hato import cache, keep
+    media = _media.build(tmp_path)
+    data = media.subtitle.read_bytes()
+    monkeypatch.setenv("HATO_CACHE", str(tmp_path / u"cache-root"))
+    cache.Cache().store(data, keep.download_name(VCB_31, u"ja"))      # where `--fetch` looks
+    code, (answer,) = _fetch_pick(capsys, monkeypatch, tmp_path, media.video,
+                                  cache.content_hash(data), RuntimeError(u"downloaded"))
+    assert code == 0 and answer[u"written"] is True and _Jimaku.asked == [], answer
+
+
+def test_a_hash_without_fetch_is_refused_not_ignored(tmp_path, capsys):
+    u"""⛔ s4 review: `--hash` beside a subtitle's path was silently ignored -- the file was
+    used unchecked and the answer said written. It is a usage error now."""
+    import json
+    from hato import cli
+    media = _media.build(tmp_path)
+    code = cli.main([u"sync", str(media.video), str(media.subtitle), u"--hash", u"0" * 64,
+                     u"--json"])
+    answer, = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l.strip()]
+    assert code == 2 and answer[u"written"] is False and u"--hash" in answer[u"reason"], answer
+    assert not list(media.media_dir.glob(u"*.ja.*"))
+
+
+def test_a_subtitle_and_a_fetch_together_are_refused_and_nothing_is_asked(tmp_path, capsys,
+                                                                         monkeypatch):
+    u"""⛔ HATO-SUBS s5 (mutant C5): a subtitle's path AND `--fetch` name two files for one
+    video -- hato never picks one of them for the learner. A usage error, nothing asked of
+    jimaku, nothing written beside the video."""
+    import json
+    from hato import cli, client
+    monkeypatch.setattr(client, "JimakuClient", _Jimaku)
+    _Jimaku.asked, _Jimaku.answer = [], None
+    media = _media.build(tmp_path)
+    code = cli.main([u"sync", str(media.video), str(media.subtitle), u"--fetch", u"2970", VCB_31,
+                     u"--json"])
+    answer, = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l.strip()]
+    assert code == 2 and answer[u"written"] is False, answer
+    assert u"one of the two" in answer[u"reason"], answer
+    assert _Jimaku.asked == [] and not list(media.media_dir.glob(u"*.ja.*"))
+
+
+def test_a_fetch_with_unreadable_settings_says_so_and_guesses_no_language(tmp_path, capsys,
+                                                                       monkeypatch):
+    u"""⛔ s4 review: a broken config fell back to `ja`, and the copy's name -- which carries
+    the language -- could be one the run's lookup never finds. Refused, nothing asked."""
+    from hato import cache, config
+    media = _media.build(tmp_path)
+    data = media.subtitle.read_bytes()
+
+    def unreadable(*a, **k):
+        raise config.ConfigError(u"config.toml line 1: lang = [")
+    monkeypatch.setattr(config, "load", unreadable)
+    code, (answer,) = _fetch_pick(capsys, monkeypatch, tmp_path, media.video,
+                                  cache.content_hash(data), data)
+    assert code == 2 and u"settings could not be read" in answer[u"reason"], answer
+    assert _Jimaku.asked == [] and not list(media.media_dir.glob(u"*.srt"))
+
+
+def test_the_download_url_is_the_one_jimaku_lists(tmp_path):
+    u"""`client.download_url` builds jimaku's own route, byte for byte (entry 12751's
+    recorded list), through the one url guard."""
+    import json
+    from hato import client
+    root = Path(__file__).resolve().parents[1]
+    listed = json.loads((root / "tests" / "fixtures" / "sasaki" / "entries_12751_files.json")
+                        .read_text(encoding="utf-8"))
+    for f in listed:
+        assert client.download_url(12751, f["name"]) == f["url"], f["name"]
+    with pytest.raises(client.BadFileUrl):
+        client.download_url(0, listed[0]["name"])
