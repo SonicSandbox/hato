@@ -24,9 +24,11 @@ from __future__ import unicode_literals
 
 import json
 import os
+import re
 import sys
 import threading
 import time
+import unicodedata
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 
@@ -496,7 +498,8 @@ def series_name(*, kept_path=None, subs_dir=None, entry_name=None, video=None):
     u"""The per-series folder's name. ⭐ The kept original's own entry folder (a run's
     download and a re-sync keep it in `subs_dir/<entry>`, `keep.entry_folder`); else
     the jimaku entry's name as `keep.entry_folder` names it; else (14c, a pick of a
-    file from elsewhere) the video's parent folder's name."""
+    file from elsewhere) the video's parent folder's name -- a season folder's
+    (`Season 02`, `第2期`) with its show's before it (`<show> Season 02`, F2)."""
     from hato import cache
     if kept_path and subs_dir:
         parent = os.path.dirname(os.path.abspath(os.fspath(kept_path)))
@@ -506,9 +509,19 @@ def series_name(*, kept_path=None, subs_dir=None, entry_name=None, video=None):
     if entry_name:
         return cache.safe_name(str(entry_name))
     if video:
-        return cache.safe_name(os.path.basename(os.path.dirname(os.path.abspath(video)))
-                               or u"hato")
+        folder = os.path.dirname(os.path.abspath(video))
+        name = os.path.basename(folder)
+        show = os.path.basename(os.path.dirname(folder))
+        if show and _SEASON.match(unicodedata.normalize("NFKC", name)):
+            name = u"%s %s" % (show, name)
+        return cache.safe_name(name or u"hato")
     return u"hato"
+
+
+# F2: a folder whose whole name is a season -- Season 2 / Season 02 / S2 / S02, 第2期,
+# 2期, シーズン2 -- matched after NFKC (full-width digits count), case ignored
+_SEASON = re.compile(u"^(?:(?:season\\s*|s)\\d{1,2}|第\\s*\\d+\\s*期|\\d+\\s*期|シーズン\\s*\\d+)$",
+                     re.IGNORECASE | re.UNICODE)
 
 
 def drop_target(folder, series, name, limit=None):

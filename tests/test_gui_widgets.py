@@ -8185,3 +8185,139 @@ def test_the_waiting_strip_can_stop_a_run_it_started(qapp, tmp_path, monkeypatch
              if b.property(gui_app.KEEP) == u"speech.stop_waiting"]
     stop.click()
     assert window._speech_cancel.exists()
+
+
+# ---------------------------------------------------------------------------
+# ⭐ HATO-SUBS (2026-12-09) -- Fix C: a shown pick is always clickable; Fix B (c):
+# another episode's file is said on its card
+# ---------------------------------------------------------------------------
+
+GATSU = u"D:\\Anime\\3-gatsu\\[HorribleSubs] 3-gatsu no Lion - 31 [1080p].mkv"
+VCB_31 = u"[VCB-Studio] Sangatsu no Lion [31][Ma10p_1080p][x265_flac].srt"
+
+
+def gatsu_memory(path=None):
+    u"""Sonic's 3-gatsu 31, as `hato problems` lists it: one file, 77 %, its copy gone."""
+    tried = (_pipeline.Remembered(VCB_31, u"REFUSED", u"77% matched overall, but the first 2:00 "
+                                  u"wants its timing moved about -10 s", 19000, 0.77, path,
+                                  datetime(2026, 12, 8, 7, 3, 4, tzinfo=timezone.utc),
+                                  entry=2970, digest=u"ab" * 32),)
+    return memory_row(GATSU, u"REFUSED", u"1 of 1 candidate(s) tried, all refused by timing",
+                      title=u"3-gatsu no Lion", episode=31, jimaku_entry=2970,
+                      retry_after=IRUMA_DUE, tried_before=tried)
+
+
+def test_3gatsu_31_a_pick_whose_copy_is_gone_is_clickable_and_counted(qapp):
+    u"""🚨 Fix C: the card was dashed and dead, the head said *best —* beside 77 %."""
+    window = remembering([], [gatsu_memory()])
+    key = window.state.key(window.state.picks()[0])
+    window.state.open_pick = key
+    window.show_tab(gui_app.TAB_PICK)
+    card, = window.findChildren(gui_app.CandidateCard)
+    assert card.isEnabled() and card.property(u"gone") != u"true"
+    assert card.property(u"chosen") == u"true"
+    head, = pick_heads(window)
+    assert u"best 77%" in head.best.text(), head.best.text()
+    argv = window.commit_pair(key, card.attempt)
+    assert argv[argv.index(u"--fetch"):argv.index(u"--fetch") + 3] == [u"--fetch", u"2970", VCB_31]
+    assert argv[argv.index(u"--hash") + 1] == u"ab" * 32
+
+
+def test_a_pick_jimaku_no_longer_has_says_so_on_its_card(qapp):
+    u"""Fix C: jimaku answered 404 -- the CARD says so in words, and stops asking."""
+    window = remembering([], [gatsu_memory()])
+    key = window.state.key(window.state.picks()[0])
+    window.state.open_pick = key
+    window.commit_pair(key, gui_run.candidates_of(window.state.picks()[0])[0])
+    window._pick_read(key, VCB_31, gui_run.Run(1, [], {}, [], u""),
+                      [{u"type": u"pair", u"written": False, u"outcome": u"ERROR",
+                        u"reason": u"jimaku no longer has it", u"gone": True}])
+    window.show_tab(gui_app.TAB_PICK)
+    card, = window.findChildren(gui_app.CandidateCard)
+    assert card.note is not None and card.note.text() == u"✕ gone from jimaku"
+    assert not card.isEnabled() and card.property(u"gone") == u"true"
+    assert window.pair_argv(key, card.attempt) is None
+
+
+def test_sasaki_s2_08_another_episodes_file_says_so_and_is_never_recommended(qapp):
+    u"""🚨 Fix B (c): six files, every one another episode's, listed as if they were 08's."""
+    eps = (3, 3, 3, 4, 5, 7)
+    tried = tuple(_pipeline.Remembered(
+        u"佐々木とピーちゃん.S02E%02d.%s.WEBRip.ja[cc].srt" % (e, i), u"REFUSED", u"x", 30000,
+        0.24 + 0.01 * i, u"C:\\hato\\cache\\%d.ja.srt" % i,
+        datetime(2026, 12, 3, tzinfo=timezone.utc), entry=12751, other_episode=e)
+        for i, e in enumerate(eps))
+    row = memory_row(u"D:\\Anime\\Sasaki S2\\[SubsPlease] Sasaki to Pii-chan S2 - 08 "
+                     u"(1080p) [A203D605].mkv", u"REFUSED", u"6 of 6 tried, all refused",
+                     title=u"Sasaki to Pii-chan", season=2, episode=8, jimaku_entry=12751,
+                     retry_after=IRUMA_DUE, tried_before=tried)
+    window = remembering([], [row])
+    window.state.open_pick = window.state.key(window.state.picks()[0])
+    window.show_tab(gui_app.TAB_PICK)
+    cards = window.findChildren(gui_app.CandidateCard)
+    assert sorted(c.note.text() for c in cards) == sorted(
+        u"⚠ ep %02d's file" % e for e in eps), [c.note and c.note.text() for c in cards]
+    assert all(c.isEnabled() for c in cards)
+    assert not [c for c in cards if c.property(u"chosen") == u"true"]
+    # ⭐ HATO-SUBS s5 (mutant G7): with no file of 08 itself, the head still says the best
+    # of what was tried (29 %, never *best —*) -- the cards' own words say whose file it is
+    head, = pick_heads(window)
+    assert u"best 29%" in head.best.text(), head.best.text()
+
+
+
+def test_another_episodes_file_never_outbids_this_episodes_in_the_head(qapp):
+    u"""🚨 s4 review: a 90 % *ep 03's file* set the head's *best 90%* while the 77 % file of
+    this episode was neither counted nor outlined. The head and the outline are this
+    episode's file; another episode's counts only when there is none."""
+    when = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    tried = (_pipeline.Remembered(u"佐々木とピーちゃん.S02E03.潜伏と潜入.WEBRip.ABEMA.ja[cc].srt",
+                                  u"REFUSED", u"x", 30000, 0.90, u"C:\\hato\\cache\\3.ja.srt",
+                                  when, entry=12751, other_episode=3),
+             _pipeline.Remembered(u"佐々木とピーちゃん.S02E08.海自と怪獣.WEBRip.ABEMA.ja[cc].srt",
+                                  u"REFUSED", u"x", 30000, 0.77, u"C:\\hato\\cache\\8.ja.srt",
+                                  when, entry=12751))
+    row = memory_row(u"D:\\Anime\\Sasaki S2\\[SubsPlease] Sasaki to Pii-chan S2 - 08 "
+                     u"(1080p) [A203D605].mkv", u"REFUSED", u"2 of 2 tried, all refused",
+                     title=u"Sasaki to Pii-chan", season=2, episode=8, jimaku_entry=12751,
+                     retry_after=IRUMA_DUE, tried_before=tried)
+    window = remembering([], [row])
+    window.state.open_pick = window.state.key(window.state.picks()[0])
+    window.show_tab(gui_app.TAB_PICK)
+    head, = pick_heads(window)
+    assert u"best 77%" in head.best.text(), head.best.text()
+    chosen, = [c for c in window.findChildren(gui_app.CandidateCard)
+               if c.property(u"chosen") == u"true"]
+    assert u"S02E08" in chosen.attempt[u"name"]
+
+
+def test_a_gone_word_never_outlives_a_copy_or_a_new_run(qapp):
+    u"""s4 review: *gone from jimaku* was kept for the window's life -- a copy back in the
+    cache stayed refused, and a new run's rows kept the word. A copy is always usable, and
+    a run that lists jimaku again starts with no gone words."""
+    name = VCB_31
+    assert gui_app.HatoWindow._usable({u"name": name, u"path": u"C:\\c\\x.ja.srt"},
+                                      {name: gui_app.GONE_WORDS[u"gone"]})
+    assert not gui_app.HatoWindow._usable({u"name": name, u"entry": 2970, u"hash": u"ab" * 32},
+                                          {name: gui_app.GONE_WORDS[u"gone"]})
+    window = remembering([], [gatsu_memory()])
+    window.state.pick_gone[u"k"] = {name: gui_app.GONE_WORDS[u"gone"]}
+    window._begin_fresh()
+    assert window.state.pick_gone == {}
+
+
+def test_a_row_with_no_hash_is_never_fetched_again(qapp):
+    u"""⛔ s4 review: a row whose download failed has an entry and a name but no hash --
+    nothing was tried, so nothing says jimaku's file is the one shown. Inert, as before."""
+    tried = (_pipeline.Remembered(VCB_31, u"ERROR", u"the download failed", 0, None, None,
+                                  datetime(2026, 12, 8, tzinfo=timezone.utc), entry=2970),)
+    assert not gui_app.can_fetch({u"entry": 2970, u"name": VCB_31, u"hash": None})
+    assert gui_app.can_fetch({u"entry": 2970, u"name": VCB_31, u"hash": u"ab" * 32})
+    row = memory_row(GATSU, u"REFUSED", u"1 of 1 tried", title=u"3-gatsu no Lion",
+                     episode=31, jimaku_entry=2970, retry_after=IRUMA_DUE, tried_before=tried)
+    window = remembering([], [row])
+    key = window.state.key(window.state.picks()[0])
+    window.state.open_pick = key
+    window.show_tab(gui_app.TAB_PICK)
+    card, = window.findChildren(gui_app.CandidateCard)
+    assert not card.isEnabled() and window.pair_argv(key, card.attempt) is None

@@ -169,6 +169,25 @@ def test_same_provider_takes_exact_and_same_only():
     assert untimed.choose(ranked[:1], VIDEO, formats.UNTIMED_SAME) == []
 
 
+def test_named_exactly_is_tiers_exact_for_a_whole_list():
+    u"""⭐ HATO-SUBS -- `named_exactly` reads the ONE exact-stem rule `tier` reads:
+    for every video x file pair, named <=> `tier` says exact. A video with no provider
+    is never named (edge 3), even by a file with its very stem."""
+    videos = [VIDEO, u"[SubsPlease] Mushoku Tensei - 15v2 (1080p) [5A19CC39].mkv",
+              u"Mushoku Tensei - 15.mkv"]
+    files = [u"[NanakoRaws] Seihantai - 01.ja.srt", u"[NanakoRaws] Seihantai - 01 v2.ass",
+             u"[SubsPlease] Mushoku Tensei - 15v2 (1080p) [5A19CC39].ja.srt",
+             u"[SubsPlease] Mushoku Tensei - 16v2 (1080p) [B4A59AD7].ja.srt",
+             u"Mushoku Tensei - 15.ja.srt", None]
+    got = untimed.named_exactly(videos, files)
+    want = set(v for v in videos for f in files
+               if f and untimed.tier(v, f) == formats.TIER_EXACT)
+    assert got == want, (got, want)
+    assert u"[SubsPlease] Mushoku Tensei - 15v2 (1080p) [5A19CC39].mkv" in got
+    assert u"Mushoku Tensei - 15.mkv" not in got
+    assert untimed.named_exactly(videos, []) == set()
+
+
 def test_the_field_names_the_tier_and_both_providers_and_no_number():
     field = untimed.as_field(u"other", VIDEO, u"[SweetSub] Seihantai - 01.ass")
     assert field == {u"tier": u"other", u"provider": u"SweetSub",

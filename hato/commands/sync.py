@@ -26,6 +26,17 @@ child -- painted it *"paired"* in green. Measured 2026-09-22.
               this same deterministic check, so without it a pick cannot succeed.
               Exit 0 when the file was written, and the answer says it was FORCED.
 
+⭐ HATO-SUBS Fix C (2026-12-09) -- A PICK WHOSE DOWNLOADED COPY IS GONE STILL WORKS.
+
+    hato sync <video> --fetch <entry> <name> [--hash <sha256>] --json [--force]
+
+downloads that file again from jimaku (one unmetered download, sent with no key, as a
+run's are), checks it is the SAME file (`--hash`, the state DB's digest), keeps it in the
+working cache and uses it. Sonic's *3-gatsu no Lion - 31*: a 77 % pick drawn dashed and
+dead under *Click one to use it*, because its copy was no longer in the cache. Under
+--json a file jimaku no longer has (`gone`: true) or has changed (`changed`: true) is
+said in the answer, so the window can say so on the file's own row.
+
 ⭐ AND A FILE THAT LANDS IS HANDED TO SURASURA, as a run's is (the Layer 14 pass,
 Z14-5; LAYER 16): copied into its library and registered when Surasura is installed,
 `picked_by: person`, `verdict: forced` when the timing did not hold. A pick never was
@@ -48,7 +59,13 @@ _VALUE_COLUMN = 22
 
 def register(parser):
     parser.add_argument("video", help="the video file")
-    parser.add_argument("subtitle", help="the subtitle to retime against it")
+    parser.add_argument("subtitle", nargs="?",
+                        help="the subtitle to retime against it (or --fetch one)")
+    parser.add_argument("--fetch", nargs=2, metavar=("ENTRY", "NAME"),
+                        help="download jimaku's file NAME on entry ENTRY again and use it -- "
+                             "a pick whose downloaded copy is gone")
+    parser.add_argument("--hash", metavar="SHA256",
+                        help="with --fetch: the file must be this one, byte for byte")
     parser.add_argument("--out", metavar="DIR",
                         help="write the result into DIR instead of beside the video")
     parser.add_argument("--dry-run", action="store_true",
@@ -106,15 +123,73 @@ def answer(result, video, subtitle, forced_asked, dry_run):
             u"dry_run": bool(dry_run)}
 
 
-def _refuse(args, message, code):
+def _refuse(args, message, code, **said):
     u"""A failure BEFORE a verdict. ⚠ Under --json it is still one object on
-    stdout, so the window reads a sentence instead of an empty pipe."""
+    stdout, so the window reads a sentence instead of an empty pipe. `said`: what
+    the window reads besides the sentence (`gone`, `changed` -- Fix C)."""
     sys.stderr.write(u"hato sync: %s\n" % message)
     if getattr(args, "json", False):
-        print(json.dumps({u"type": u"pair", u"written": False, u"forced": False,
-                          u"outcome": u"ERROR", u"reason": message},
-                         ensure_ascii=False))
+        answer = {u"type": u"pair", u"written": False, u"forced": False,
+                  u"outcome": u"ERROR", u"reason": message}
+        answer.update(said)
+        print(json.dumps(answer, ensure_ascii=False))
     return code
+
+
+class FileChanged(Exception):
+    u"""jimaku's file under that name is not the one that was tried (another hash)."""
+
+
+def fetch_again(client, cache, entry, name, digest, lang):
+    u"""⭐ Fix C -- the file a pick names, downloaded again. -> its path in the cache
+
+    The cache first (a copy may be back: a later run tried it too), then ONE unmetered
+    download through `client.download_url`'s guard. ⛔ `digest` given and the bytes
+    differ: `FileChanged`, nothing kept -- a re-upload is another file, and a pick is of
+    the one that was tried. ⛔ Never metered: no list is asked for, so a file jimaku
+    removed is `DownloadNotFound`, said as gone."""
+    from hato import cache as _cache
+    from hato import client as _client
+    from hato import keep
+    stored = keep.download_name(name, lang)
+    found = cache.find(digest, stored) if digest else None
+    if found is not None:
+        return str(found)
+    data = client.download({"name": name, "url": _client.download_url(entry, name)})
+    if digest and _cache.content_hash(data) != digest:
+        raise FileChanged(u"jimaku's %s is not the file hato tried (it was uploaded again "
+                          u"since), so it was not used" % name)
+    return str(cache.store(data, stored))
+
+
+def _fetched(args):
+    u"""-> (path, None), or (None, exit code) after saying why (Fix C)."""
+    from hato import cache as _cache
+    from hato import client as _client
+    from hato import config, credentials
+    entry, name = args.fetch
+    try:
+        entry = int(entry)
+    except ValueError:
+        return None, _refuse(args, u"--fetch takes an entry number and a name, got %r" % entry,
+                             EXIT_USAGE)
+    try:
+        lang = config.load().lang
+    except config.ConfigError as exc:
+        # ⛔ never a guessed language (s4 review): the copy's name carries it, and a
+        # guess stores the file where the run's lookup never finds it
+        return None, _refuse(args, u"hato's settings could not be read: %s" % exc, EXIT_USAGE)
+    try:
+        client = _client.JimakuClient(credentials.resolve_key())
+        return fetch_again(client, _cache.Cache(), entry, name, args.hash, lang), None
+    except _client.DownloadNotFound:
+        return None, _refuse(args, u"jimaku no longer has %s" % name, EXIT_NOT_CONFIDENT,
+                             gone=True)
+    except FileChanged as exc:
+        return None, _refuse(args, str(exc), EXIT_NOT_CONFIDENT, changed=True)
+    except Exception as exc:                          # noqa: BLE001 -- said, never a crash
+        return None, _refuse(args, u"%s could not be downloaded again: %s" % (name, exc),
+                             EXIT_NOT_CONFIDENT)
 
 
 def configured_out(video):
@@ -182,6 +257,19 @@ def hand_to_surasura(video, subtitle, written, forced, result=None):
 
 def run(args):
     video = os.path.abspath(args.video)
+    if bool(args.fetch) == bool(args.subtitle):
+        return _refuse(args, u"give a subtitle, or --fetch ENTRY NAME -- one of the two",
+                       EXIT_USAGE)
+    if args.hash and not args.fetch:
+        return _refuse(args, u"--hash goes with --fetch: a subtitle given by its path is "
+                             u"used as it is", EXIT_USAGE)
+    if args.fetch:
+        if not os.path.isfile(video):
+            return _refuse(args, u"the video is not a file: %s" % video, EXIT_USAGE)
+        fetched, code = _fetched(args)
+        if fetched is None:
+            return code
+        args.subtitle = fetched
     subtitle = os.path.abspath(args.subtitle)
     for path, what in ((video, "video"), (subtitle, "subtitle")):
         if not os.path.isfile(path):

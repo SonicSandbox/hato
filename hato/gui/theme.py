@@ -409,6 +409,8 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: t
 #cand[gone="true"] #nm2 { color: %(INK_FAINT)s; }
 #nm2     { font-size: 12px; color: %(INK)s; }
 #candsub { font-size: 11px; color: %(INK_FAINT)s; }
+/* ⭐ HATO-SUBS -- what a card is, said on the card: *⚠ ep 3's file*, *✕ gone from jimaku* */
+#candnote { font-size: 11px; color: %(LOOK)s; }
 #rate    { font-size: 12px; color: %(INK_DIM)s; }
 
 /* ---- buttons ----------------------------------------------------------- */

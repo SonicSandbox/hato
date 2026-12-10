@@ -456,7 +456,7 @@ def argv_for(folders, dry_run=False, force=False, candidates=None,
 PICK_OVERRIDES_TIMING = True
 
 
-def argv_for_pair(video, subtitle, force=False):
+def argv_for_pair(video, subtitle, force=False, fetch=None):
     u"""⭐ THE MANUAL PICK (RUNBOOK 7d, repaired at 8e). -> [unicode]
 
     `05-interface.md`: *manual pairing is a solved mechanism, not a new one* --
@@ -467,9 +467,17 @@ def argv_for_pair(video, subtitle, force=False):
     🚨 `--json` WAS SENT FOR MONTHS TO A COMMAND THAT DID NOT ACCEPT IT. Every pick
     died on a usage error, exit 2, and the window painted it *"paired"*. The check
     that pins the command's side is `test_port.py`'s, which runs THIS argv.
+
+    ⭐ HATO-SUBS Fix C: `fetch` = (entry, name, hash) when the file's copy is gone --
+    `hato sync <video> --fetch <entry> <name> [--hash <hash>]` downloads it again.
     """
-    argv = list(cli_argv()) + [u"sync", os.path.abspath(os.fspath(video)),
-                               os.path.abspath(os.fspath(subtitle)), u"--json"]
+    argv = list(cli_argv()) + [u"sync", os.path.abspath(os.fspath(video))]
+    if fetch is not None:
+        entry, name, digest = fetch
+        argv += [u"--fetch", u"%d" % entry, name] + ([u"--hash", digest] if digest else [])
+    else:
+        argv.append(os.path.abspath(os.fspath(subtitle)))
+    argv.append(u"--json")
     if force:
         argv.append(u"--force")
     return argv

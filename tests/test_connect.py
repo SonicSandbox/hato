@@ -1235,3 +1235,70 @@ def test_17_a_held_copy_never_takes_the_entry_from_a_hato_the_person_runs(
     monkeypatch.setenv(connect.TOOLS_CLI_ENV, theirs)
     assert connect.write_hato_json("auto") is True, u"the person's own copy always may"
     assert _hato_json(tools)["cli"] == theirs
+
+
+# --- series_name: the per-series folder's name, its three answers in order (T6) ------------------------------ #
+
+def test_series_name_is_the_kept_originals_own_entry_folder_inside_subs_dir(tmp_path):
+    u"""A run's download and a re-sync keep the original in `subs_dir/<entry>`: that folder names the series,
+    ahead of the entry's name and the video's folder."""
+    subs = tmp_path / u"subs"
+    kept = subs / u"ぼっち・ざ・ろっく！" / u"ep01.ja.srt"
+    assert connect.series_name(kept_path=str(kept), subs_dir=str(subs), entry_name=u"Bocchi the Rock!",
+                               video=str(tmp_path / u"Anime" / u"葬送のフリーレン" / u"ep01.mkv")) == u"ぼっち・ざ・ろっく！"
+
+
+def test_series_name_passes_over_a_kept_original_outside_subs_dir(tmp_path):
+    u"""A kept file anywhere but directly in an entry folder of `subs_dir` names nothing: the entry's name next."""
+    subs = tmp_path / u"subs"
+    elsewhere = tmp_path / u"elsewhere" / u"ぼっち・ざ・ろっく！" / u"ep01.ja.srt"
+    deeper = subs / u"ぼっち・ざ・ろっく！" / u"extra" / u"ep01.ja.srt"
+    for kept in (elsewhere, deeper):
+        assert connect.series_name(kept_path=str(kept), subs_dir=str(subs),
+                                   entry_name=u"葬送のフリーレン") == u"葬送のフリーレン"
+
+
+def test_series_name_is_the_entrys_name_made_safe(tmp_path):
+    u"""The jimaku entry's name as `keep.entry_folder` names it: a `:` or `?` comes back safe for a folder."""
+    from hato import cache
+    name = u"Re:ゼロから始める異世界生活？"
+    got = connect.series_name(entry_name=name, video=str(tmp_path / u"Anime" / u"other" / u"ep01.mkv"))
+    assert got == cache.safe_name(name) and u":" not in got and u"?" not in got
+    assert got != name
+
+
+def test_series_name_is_the_videos_folder_and_hato_with_nothing(tmp_path):
+    u"""A pick of a file from elsewhere (14c): the video's parent folder, never the video's own name. Nothing: hato."""
+    video = tmp_path / u"Anime" / u"葬送のフリーレン" / u"ep01.mkv"
+    assert connect.series_name(video=str(video)) == u"葬送のフリーレン"
+    assert connect.series_name() == u"hato"
+
+
+@pytest.mark.parametrize("show, season, joined", [
+    (u"ぼっち・ざ・ろっく！", u"Season 02", u"ぼっち・ざ・ろっく！ Season 02"),
+    (u"葬送のフリーレン", u"第2期", u"葬送のフリーレン 第2期"),
+    (u"ぼっち・ざ・ろっく！", u"S02", u"ぼっち・ざ・ろっく！ S02"),
+    (u"ぼっち・ざ・ろっく！", u"ｓ０２", u"ぼっち・ざ・ろっく！ ｓ０２"),           # full-width: a season all the same
+    (u"葬送のフリーレン", u"2期", u"葬送のフリーレン 2期"),
+    (u"葬送のフリーレン", u"シーズン2", u"葬送のフリーレン シーズン2"),
+    (u"ぼっち・ざ・ろっく！", u"season 2", u"ぼっち・ざ・ろっく！ season 2"),
+])
+def test_series_name_of_a_video_in_a_season_folder_is_the_show_and_its_season(tmp_path, show, season, joined):
+    u"""F2 -- `<show>/Season 02/ep01.mkv` named the folder *Season 02*: a show new to the library was filed as a title
+    of that name, and two shows' season folders landed in one. The show's name goes before it, both as written."""
+    video = tmp_path / u"Anime" / show / season / u"ep01.mkv"
+    assert connect.series_name(video=str(video)) == joined
+
+
+@pytest.mark.parametrize("folder", [u"Season of Love", u"S02E01", u"ぼっち・ざ・ろっく！"])
+def test_series_name_of_a_folder_that_only_looks_like_a_season_is_that_folder(tmp_path, folder):
+    u"""Only a whole name that is a season counts: a title with *Season* in it, or an episode's own name, stays as is."""
+    video = tmp_path / u"Anime" / u"葬送のフリーレン" / folder / u"ep01.mkv"
+    assert connect.series_name(video=str(video)) == folder
+
+
+def test_series_name_of_a_season_folder_at_a_drives_root_is_the_season_alone():
+    u"""No show's folder above it: the season folder's own name, as before."""
+    root = os.path.abspath(os.sep)                      # this drive's root (C:\ on Windows, / elsewhere)
+    assert connect.series_name(video=os.path.join(root, u"Season 02", u"ep01.mkv")) == u"Season 02"
+

@@ -455,6 +455,9 @@ class State(object):
         #: ⛔ Not `pick_said`, which a later failed pick overwrites: the row's
         #: colour is what was WRITTEN (ADVERSARY 2026-09-22 A10).
         self.picked_word = {}
+        #: ⭐ HATO-SUBS Fix C -- row key -> {file name: the words its card says}, for a
+        #: file a pick asked jimaku for again and jimaku no longer has (or has changed).
+        self.pick_gone = {}
         #: the tray watcher is running, so a due retry WILL run (RUNBOOK 8h).
         self.watching = False
         #: ⭐ V1 -- a tray IS running, but an older one that keeps no promise.
@@ -1006,6 +1009,25 @@ def candidates(row):
     (`tried_before`), one per file, best first -- `run.candidates_of` decides.
     """
     return gui_run.candidates_of(row)
+
+
+#: ⭐ HATO-SUBS -- the words a card says about itself (Sonic's taste: short, a glyph).
+#: PROVISIONAL (2026-12-09): the lead puts them to Sonic as a shot.
+OTHER_EPISODE = u"⚠ ep %s's file"
+GONE_WORDS = {u"gone": u"✕ gone from jimaku", u"changed": u"✕ changed on jimaku"}
+
+
+def can_fetch(attempt):
+    u"""⭐ HATO-SUBS Fix C -- can a pick download this file again? -> bool
+
+    Its jimaku entry and name are known (every jimaku attempt carries them since 2026-12-09),
+    so `hato sync --fetch` asks for the same file -- one unmetered download, its hash checked.
+    ⛔ A Chinese row has no jimaku entry: it still needs its copy. ⛔ Nor does a row with
+    no hash (a download that failed): nothing was tried, so nothing says the file jimaku
+    hands back is the one the row shows (s4 review)."""
+    entry = attempt.get(u"entry")
+    return (type(entry) is int and entry > 0 and bool(attempt.get(u"name"))
+            and bool(attempt.get(u"hash")))
 
 
 def candidate_path(attempt):
@@ -2400,7 +2422,7 @@ class CandidateCard(Clickable):
     check rather than written.
     """
 
-    def __init__(self, attempt, parent=None):
+    def __init__(self, attempt, parent=None, gone=None):
         super().__init__(parent, u"cand")
         self.attempt = attempt
         box = QHBoxLayout(self)
@@ -2415,7 +2437,22 @@ class CandidateCard(Clickable):
         column.addWidget(Elide(name, stack, u"nm2"))
         size = kb(attempt.get(u"bytes"))
         sub = group_of(name) + ((u" · " + size) if size else u"")
-        column.addWidget(label(sub, u"candsub", stack))
+        line = QHBoxLayout()
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(6)
+        line.addWidget(label(sub, u"candsub", stack))
+        # ⭐ HATO-SUBS -- SAID ON THE CARD, never only in a hover: another episode's file
+        # (Fix B (c): Sasaki S2 08 listed E03 x3, E04, E05, E07 as if they were 08's), and a
+        # file jimaku no longer has (Fix C).
+        other = attempt.get(u"other_episode")
+        notes = [OTHER_EPISODE % episode_text(other)] if other is not None else []
+        if gone:
+            notes.append(gone)
+        self.note = label(u" · ".join(notes), u"candnote", stack) if notes else None
+        if self.note is not None:
+            line.addWidget(self.note)
+        line.addStretch(1)
+        column.addLayout(line)
 
         rate = label(rate_text(attempt.get(u"match_rate")), u"rate", self)
         rate.setAlignment(Qt.AlignmentFlag.AlignRight
@@ -2432,14 +2469,16 @@ class CandidateCard(Clickable):
         u"""Whether a click can do anything. -> bool
 
         ⛔ A card that cannot be used is INERT and says why -- never a click
-        that fails afterwards: `has_file` False is a file hato no longer has
-        (ADVERSARY 2026-09-22 A13); `row_settled` is a row whose pick landed or
-        is still with `hato sync` (A10, A32).
+        that fails afterwards: `has_file` False is a file hato cannot hand over
+        (ADVERSARY 2026-09-22 A13) -- ⭐ since HATO-SUBS Fix C only one jimaku no
+        longer has, or one with no entry to ask (`can_fetch`): a copy that is merely
+        gone is downloaded again by the click; `row_settled` is a row whose pick
+        landed or is still with `hato sync` (A10, A32).
         """
         usable = bool(has_file) and not row_settled
         self.setEnabled(usable)
         mark(self, u"gone", not has_file)
-        if not has_file:
+        if not has_file and self.note is None:
             self.setToolTip(wrap(u"hato no longer has this file — it was cleared "
                                  u"from its downloads, so it cannot be used."))
         return usable
@@ -3619,16 +3658,27 @@ class HatoWindow(Styled):
         for row in rows:
             key = state.key(row)
             attempts = candidates(row)
-            best = None
+            gone = state.pick_gone.get(key) or {}
+            best = other_best = None
             best_name = None
             for attempt in attempts:
                 value = attempt.get(u"match_rate")
-                # ⚠ ONLY A FILE hato STILL HAS can be recommended: one whose cached
-                # copy is gone cannot be used, and was outlined anyway (A13).
-                if value is not None and candidate_path(attempt) \
-                        and (best is None or value > best):
+                # ⚠ ONLY A FILE A CLICK CAN USE is counted or recommended (A13). ⭐ HATO-SUBS
+                # Fix C: that is every row the cards show as usable -- a copy that is gone
+                # is downloaded again -- so the head says *best 77%*, never *best —* over a
+                # 77 % card (3-gatsu 31). ⭐ Fix B (c): another episode's file is never
+                # outlined, and counts in the head only when no file of this episode does
+                # (s4 review: a 90 % ep 03's file said *best 90%* over an unoutlined 77 %).
+                if value is None or not self._usable(attempt, gone):
+                    continue
+                if attempt.get(u"other_episode") is not None:
+                    if other_best is None or value > other_best:
+                        other_best = value
+                elif best is None or value > best:
                     best = value
                     best_name = attempt.get(u"name")
+            if best is None:
+                best = other_best
 
             said = state.pick_said.get(key)
             picked = state.picked.get(key)
@@ -3673,7 +3723,7 @@ class HatoWindow(Styled):
                 why.setFixedWidth(COL_CAND)
                 inner.addWidget(why)
             for attempt in attempts:
-                card = CandidateCard(attempt, body)
+                card = CandidateCard(attempt, body, gone=gone.get(attempt.get(u"name")))
                 card.setFixedWidth(COL_CAND)
                 card.set_chosen(chosen_name is not None
                                 and attempt.get(u"name") == chosen_name)
@@ -3685,7 +3735,7 @@ class HatoWindow(Styled):
                 #            row green over its failure word (A10)
                 #   pending  one pick is with `hato sync`; a second one's answer
                 #            was wiped by the first's (A32)
-                card.set_usable(bool(candidate_path(attempt)), bool(picked or pending))
+                card.set_usable(self._usable(attempt, gone), bool(picked or pending))
                 card.clicked.connect(
                     lambda k=key, a=attempt: self.commit_pair(k, a))
                 inner.addWidget(card)
@@ -3911,6 +3961,14 @@ class HatoWindow(Styled):
             control.setEnabled(False)
             control.setToolTip(wrap(u"A run is going — this is here again when it "
                                     u"finishes."))
+
+    @staticmethod
+    def _usable(attempt, gone):
+        u"""⭐ HATO-SUBS Fix C -- can a click use this file? -> bool. Its copy is here, or
+        jimaku can be asked for it again and has not said it no longer has it."""
+        if candidate_path(attempt):
+            return True
+        return can_fetch(attempt) and not gone.get(attempt.get(u"name"))
 
     def _pick_said(self, said, parent):
         u"""What the last pick on this row came to, when it did not land.
@@ -7111,8 +7169,16 @@ class HatoWindow(Styled):
             return None
         subtitle = candidate_path(attempt)
         video = row.get(u"video")
-        if not subtitle or not video:
+        if not video:
             return None
+        if not subtitle:
+            # ⭐ HATO-SUBS Fix C -- its copy is gone: the click downloads the same file again
+            if not can_fetch(attempt) or (self.state.pick_gone.get(key) or {}).get(
+                    attempt.get(u"name")):
+                return None
+            return gui_run.argv_for_pair(video, None, force=gui_run.PICK_OVERRIDES_TIMING,
+                                         fetch=(attempt.get(u"entry"), attempt.get(u"name"),
+                                                attempt.get(u"hash")))
         return gui_run.argv_for_pair(video, subtitle,
                                      force=gui_run.PICK_OVERRIDES_TIMING)
 
@@ -7159,6 +7225,12 @@ class HatoWindow(Styled):
         for event in events:
             if isinstance(event, dict) and event.get(u"type") == u"pair":
                 answer = event
+        # ⭐ HATO-SUBS Fix C -- jimaku no longer has the file (or has another under its
+        # name): said on that file's own card from now on, and the card stops asking
+        for why in (u"gone", u"changed"):
+            if answer.get(why):
+                self.state.pick_gone.setdefault(key, {})[name] = GONE_WORDS[why]
+                break
         code = finished.code if finished is not None else gui_run.EXIT_CANNOT_RUN
         self.finish_pick(key, name, gui_run.pick_verdict(code, answer))
 
@@ -8050,6 +8122,7 @@ class HatoWindow(Styled):
         self.state.picked = {}
         self.state.pick_said = {}
         self.state.picked_word = {}
+        self.state.pick_gone = {}              # a new run lists jimaku again (HATO-SUBS)
         self.state.trust_rows = False          # its rows are the newest word now
 
     def _finished_line(self, finished):

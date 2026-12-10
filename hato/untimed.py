@@ -61,16 +61,36 @@ def tier(video_name, file_name):
     anywhere -- edge 3 says such a video matches nothing under `same_provider`."""
     video_name = os.path.basename(video_name)
     file_name = os.path.basename(file_name)
-    stem = os.path.splitext(video_name)[0]
     mine, theirs = provider(video_name), provider(file_name)
-    if mine is not None and (os.path.normcase(tsubasa.parse_subtitle_name(file_name).stem)
-                             == os.path.normcase(stem)):
+    if mine is not None and _file_stem(file_name) == _video_stem(video_name):
         return formats.TIER_EXACT
     if mine is not None and mine == theirs:
         a, b = tokens.source_classes(video_name), tokens.source_classes(file_name)
         if not (a and b and not (a & b)):
             return formats.TIER_SAME
     return formats.TIER_OTHER
+
+
+def _video_stem(video_name):
+    u"""A video's name as `tier` compares it: no extension, case folded the platform's way."""
+    return os.path.normcase(os.path.splitext(os.path.basename(video_name))[0])
+
+
+def _file_stem(file_name):
+    u"""The video name a subtitle's name carries (tsubasa's reading: no language tag, no
+    extension), folded as `_video_stem` is. ⛔ The ONE copy `tier` and `named_exactly` read."""
+    return os.path.normcase(tsubasa.parse_subtitle_name(os.path.basename(file_name)).stem)
+
+
+def named_exactly(video_names, file_names):
+    u"""⭐ HATO-SUBS -- which videos a file list names EXACTLY (`tier`'s `exact`), for a
+    whole list at once. -> set of the video names given
+
+    ⚠ One parse per file, then one set lookup per video: `tier` per pair parsed every
+    file once per video (an entry's ~100 files x a folder's videos)."""
+    stems = set(_file_stem(name) for name in file_names if name)
+    return set(name for name in video_names
+               if provider(name) is not None and _video_stem(name) in stems)
 
 
 #: 🚨 15z's BLOCKER (B1, C1) -- THE ONLY FITS THIS ROAD TAKES: an episode's number PROVEN
@@ -251,4 +271,4 @@ __all__ = ["provider", "provider_shown", "tier", "choose", "allowed", "FITS", "M
            "nothing_from", "NO_PROVIDER", "NO_FIT", "UNSURE_SHOW", "uncountable",
            "is_refusal", "none_reads", "day",
            "looks_until", "waiting_reason", "stopped_reason", "base_of", "wait_field",
-           "tier_words"]
+           "tier_words", "named_exactly"]
