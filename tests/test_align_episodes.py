@@ -1452,8 +1452,9 @@ def test_a_stated_part_wins_a_dispute_it_has_less_support_in(tmp_path, season):
             assert slid == [], (v.episode, slid)
         else:
             assert slid and all(q == u"guess" for _i, _n, q in slid), (v.episode, slid)
-    assert [v.episode for v in videos if any(_true_absolute(c.info, season) == v.episode
-                                             for c in a.per_video.get(str(v.path), ()))] == [29, 30]
+    # (sorted: `videos` is the folder listing's order, sorted on NTFS only -- red on Linux)
+    assert sorted(v.episode for v in videos if any(_true_absolute(c.info, season) == v.episode
+                                                   for c in a.per_video.get(str(v.path), ()))) == [29, 30]
 
 
 @pytest.mark.parametrize("numbers", [[29, 30, 31], [30, 31, 32]])
