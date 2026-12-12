@@ -5132,6 +5132,12 @@ def test_a_spent_pick_no_listing_could_settle_stays_remembered(tmp_path, monkeyp
 JUDAS = [u"[Judas] Mushoku Tensei - S01E%02d.mkv" % n for n in range(1, 15)]
 
 
+def _by_name(results):
+    u"""A run's rows in the videos' name order. ⚠ The run keeps tsubasa's listing order, which is
+    the folder's: sorted on NTFS, not on ext4 or APFS (hato 1.5.2's PR: red on Linux and macOS CI)."""
+    return sorted(results, key=lambda r: r.name)
+
+
 def _says_episode(name, episode):
     u"""Does a recorded file name (1426's, 3547's) say this episode of season 1, in any of
     the shapes its releases write? ⚠ Funimation's `S1 Part 2 - E01` is the cour's own count
@@ -5198,7 +5204,7 @@ def test_sonics_judas_past_the_confident_entry_is_found_on_its_next_part(tmp_pat
     before = lab.client.metered
     report = lab.run()
     show, = report.shows
-    rows = [r for r in report.results if r.outcome != pipeline.SKIPPED]
+    rows = [r for r in _by_name(report.results) if r.outcome != pipeline.SKIPPED]
     assert [(r.name, r.outcome) for r in rows] == [
         (name, pipeline.CONFIDENT) for name in JUDAS[11:]], [
         (r.name, r.outcome, r.reason) for r in report.results]
@@ -5273,7 +5279,7 @@ def test_a_season_with_no_other_entry_waits_as_before_and_asks_once(tmp_path):
     that answer is remembered -- the next run (a cache hit) searches nothing."""
     lab = _own_episode_lab(tmp_path, JUDAS[:12], client=TiedWithoutPart())
     report = lab.run()
-    assert [r.outcome for r in report.results] == (
+    assert [r.outcome for r in _by_name(report.results)] == (
         [pipeline.CONFIDENT] * 11 + [pipeline.NOT_FOUND]), [
         (r.name, r.outcome, r.reason) for r in report.results]
     assert lab.client.entries == [1426] and lab.client.metered == 2, (
@@ -5296,7 +5302,7 @@ def test_a_dry_run_asks_no_next_part(tmp_path):
     report = lab.run(dry_run=True)
     assert 3547 not in lab.client.entries, lab.client.entries
     assert lab.resolutions.get(_part_key(lab)) is None
-    assert [r.outcome for r in report.results][11:] == [pipeline.NOT_FOUND] * 3, [
+    assert [r.outcome for r in _by_name(report.results)][11:] == [pipeline.NOT_FOUND] * 3, [
         (r.name, r.outcome, r.reason) for r in report.results]
 
 
@@ -5370,7 +5376,7 @@ def test_a_next_part_jimaku_no_longer_has_is_forgotten_and_the_video_waits(tmp_p
     wait; the pick stays."""
     lab = _own_episode_lab(tmp_path, JUDAS[:12], client=_PartGone())
     report = lab.run()
-    assert [r.outcome for r in report.results][11] == pipeline.NOT_FOUND, report.results
+    assert [r.outcome for r in _by_name(report.results)][11] == pipeline.NOT_FOUND, report.results
     assert lab.client.entries == [1426, 3547], lab.client.entries
     assert lab.resolutions.get(_part_key(lab)).entry_id == 1426, u"no next part, remembered"
     assert report.shows[0].resolved.entry_id == 1426
@@ -5392,7 +5398,7 @@ def test_a_fresh_identification_finds_the_next_part_in_its_own_search(tmp_path):
     report = lab.run()
     assert [r.outcome for r in report.results] == [pipeline.CONFIDENT] * 14, [
         (r.name, r.outcome, r.reason) for r in report.results]
-    assert [r.jimaku_entry for r in report.results] == [1426] * 11 + [3547] * 3
+    assert [r.jimaku_entry for r in _by_name(report.results)] == [1426] * 11 + [3547] * 3
     assert lab.client.entries == [1426, 3547] and lab.client.metered == 3, (
         lab.client.entries, lab.client.metered)
 
