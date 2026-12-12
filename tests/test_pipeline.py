@@ -24,6 +24,7 @@ candidate is actually the right subtitle -- only the timing verdict knows.
 """
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -4926,6 +4927,118 @@ def test_a_tie_no_entry_names_stays_on_its_pick_and_lists_at_most_the_tied(tmp_p
     assert not [n for n in show.notes if u"names " in n and u"exactly" in n], show.notes
 
 
+# ---------------------------------------------------------------------------
+# ⭐ HATO-MUSHOKU (2026-12-10) -- a tie remembered from before the settle, every file spent
+# ---------------------------------------------------------------------------
+
+def _own_file_lab(tmp_path, names):
+    u"""The tied lab with the timing as Sonic's real run gave it: only the file made for
+    the very video holds (`[SubsPlease] Mushoku Tensei - 15v2 … .ja.srt` for its 15v2);
+    another season's, another release's or another episode's file is refused."""
+    lab = _tied_lab(tmp_path, names)
+
+    def engine(pairs, **kwargs):
+        (video, _subtitle), = list(pairs)
+        stem = os.path.splitext(os.path.basename(video))[0]
+        own = lab.downloads[-1].startswith(stem)
+        return port.stub_engine(**({"outcome": port.CONFIDENT} if own else
+                                   {"outcome": port.REFUSED,
+                                    "reason": u"the timing does not hold"}))(pairs, **kwargs)
+
+    lab.engine = engine
+    return lab
+
+
+def _spent_before_the_settle(lab, monkeypatch):
+    u"""Replays hato 1.5.0 (no `_settle_by_names`) a day+ apart until it is where Sonic's
+    was: season 2's entry remembered LOW CONFIDENCE and every file it, season 3's and
+    season 1's offer already refused -- a run that downloads nothing. -> runs it took"""
+    key = resolution.cache_key(u"Mushoku Tensei")
+    with monkeypatch.context() as old:
+        old.setattr(pipeline._Run, "_settle_by_names",
+                    lambda self, show, needing, files: files)
+        for runs in range(1, 9):
+            lab.downloads[:] = []
+            lab.run()
+            lab.now[0] += timedelta(days=2)
+            cached = lab.resolutions.get(key)
+            if cached is not None and not lab.downloads:
+                return runs
+    raise AssertionError(u"1.5.0 never spent this folder's candidates")
+
+
+def _all_spent(results):
+    u"""The spent shape itself: every row REFUSED with nothing tried this run and the earlier
+    runs' files on it -- not a NOT_FOUND, a wait or a skip that also downloads nothing."""
+    return bool(results) and all(r.outcome == pipeline.REFUSED and not r.attempts
+                                 and r.tried_before for r in results)
+
+
+def test_sonics_mushoku_spent_before_the_settle_is_identified_again(tmp_path, monkeypatch):
+    u"""🚨 HATO-MUSHOKU, Sonic 2026-12-10 on 1.5.1: *Mushoku Tensei* 15v2 still lists 37
+    other files (S01E03 40 %, best 40 %), and the settle that shipped for it never ran.
+
+    1.5.0's runs left season 2 (1927) in the resolution cache, LOW CONFIDENCE, with every
+    file it and its two runners-up offer already refused. From then on a run reads the
+    cache (no runners-up: nothing for the settle to look at), lists 1927, finds every
+    candidate refused before and downloads nothing -- and that ending carries no attempt,
+    so `refused` stayed 0: no second chance, the cache never dropped, the same row for
+    ever. ⭐ A LOW CONFIDENCE pick from the cache whose every file is spent is evidence
+    against itself, as a fresh refusal is: dropped, and the next run's identification
+    settles the tie by the videos' names (Part 2, 3547)."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    took = _spent_before_the_settle(lab, monkeypatch)
+    key = resolution.cache_key(u"Mushoku Tensei")
+    assert lab.resolutions.get(key).entry_id == 1927, (u"the control", took)
+    assert lab.resolutions.get(key).low_confidence, u"the control: a tie, LOW CONFIDENCE"
+
+    lab.downloads[:] = []
+    stuck = lab.run()
+    show, = stuck.shows
+    assert [r.outcome for r in stuck.results] == [pipeline.REFUSED] * 7, stuck.results
+    assert not lab.downloads and all(r.tried_before for r in stuck.results), (
+        u"the control: every file spent, nothing downloaded", lab.downloads)
+    assert lab.resolutions.get(key) is None, (
+        u"the spent LOW CONFIDENCE pick is still remembered: every later run is this one",
+        show.notes)
+    assert [n for n in show.notes if u"For 7 video(s) here" in n
+            and u"already been refused" in n], show.notes
+
+    lab.now[0] += timedelta(days=2)
+    lab.client.entries = []
+    report = lab.run()
+    show, = report.shows
+    assert show.resolved.entry_id == 3547, (show.resolved, show.notes, lab.client.entries)
+    assert [r.outcome for r in report.results] == [pipeline.CONFIDENT] * 7, [
+        (r.name, r.outcome, r.reason) for r in report.results]
+    assert lab.resolutions.get(key).entry_id == 3547
+
+
+def test_a_confident_pick_whose_files_are_all_spent_stays_remembered(tmp_path, monkeypatch):
+    u"""⛔ The bound: a CONFIDENT identification whose every file is already refused is
+    06 §2's ordinary wrong-candidates case -- identifying it again buys the same answer
+    for a metered call a run. Only a LOW CONFIDENCE pick is dropped."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    _spent_before_the_settle(lab, monkeypatch)
+    key = resolution.cache_key(u"Mushoku Tensei")
+    sure = lab.resolutions.get(key)._replace(low_confidence=False)
+    lab.resolutions.put(key, sure)
+    lab.downloads[:] = []
+    report = lab.run()
+    assert not lab.downloads and _all_spent(report.results), (u"the control", report.results)
+    assert lab.resolutions.get(key) == sure, report.shows[0].notes
+
+
+def test_a_dry_run_never_drops_a_spent_pick(tmp_path, monkeypatch):
+    u"""⛔ A dry run writes nothing -- not the resolution cache either."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    _spent_before_the_settle(lab, monkeypatch)
+    key = resolution.cache_key(u"Mushoku Tensei")
+    report = lab.run(dry_run=True)
+    assert [r.outcome for r in report.results] == [pipeline.REFUSED] * 7, report.results
+    assert lab.resolutions.get(key).entry_id == 1927, report.shows[0].notes
+
+
 
 # ---------------------------------------------------------------------------
 # ⭐ HATO-SUBS (2026-12-09) -- what a remembered file carries to the window
@@ -4953,3 +5066,395 @@ def test_a_remembered_file_carries_its_entry_hash_and_whether_it_is_another_epis
         (12751, u"a" * 64, 3), (12751, u"b" * 64, None)]
     assert [r.other_episode for r in pipeline.remembered(
         rows, u"ja", cache_module.Cache(tmp_path), None, None)] == [None, None]
+
+
+def test_a_fresh_identification_whose_files_are_all_spent_stays_remembered(tmp_path, monkeypatch):
+    u"""⛔ The bound that keeps a hopeless show cheap: a pick made by THIS run's search had
+    its settle and its second chance already -- dropping it as spent would buy a fresh
+    search (and the tied listings) on every run of a show nothing on jimaku fits. Only a
+    REMEMBERED pick is dropped; the search's own answer is kept for the next run."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    _spent_before_the_settle(lab, monkeypatch)
+    key = resolution.cache_key(u"Mushoku Tensei")
+    lab.resolutions.forget(key)
+    monkeypatch.setattr(pipeline._Run, "_settle_by_names",
+                        lambda self, show, needing, files: files)   # names settle nothing
+    lab.downloads[:] = []
+    report = lab.run(retry_now=True)
+    show, = report.shows
+    assert show.alternates and not lab.downloads and _all_spent(report.results), (
+        u"the control: a fresh search, spent", lab.downloads, report.results)
+    assert lab.resolutions.get(key).entry_id == 1927, show.notes
+
+
+def test_a_spent_pick_that_places_another_video_stays_remembered(tmp_path, monkeypatch):
+    u"""⛔ One CONFIDENT anywhere means the entry is right (`_retry_on_another_entry`'s
+    rule): a remembered pick that places any video this run is never dropped as spent."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    _spent_before_the_settle(lab, monkeypatch)
+    key = resolution.cache_key(u"Mushoku Tensei")
+    real = pipeline._Run._candidates
+
+    def one_placed(self, show, alignment, video, root, seen_groups):
+        got = real(self, show, alignment, video, root, seen_groups)
+        if u"- 21v2 " in video.name:          # as if 21v2's own file had held
+            return pipeline.VideoResult(video, pipeline.CONFIDENT, u"",
+                                        jimaku_entry=show.resolved.entry_id)
+        return got
+
+    monkeypatch.setattr(pipeline._Run, "_candidates", one_placed)
+    report = lab.run(retry_now=True)
+    assert _all_spent([r for r in report.results if u"- 21v2 " not in r.name]), report.results
+    assert lab.resolutions.get(key).entry_id == 1927, report.shows[0].notes
+
+
+
+def test_a_spent_pick_no_listing_could_settle_stays_remembered(tmp_path, monkeypatch):
+    u"""⛔ Dropped only when the next run's settle could move: names with no provider
+    (`Mushoku Tensei - 15.mkv`) can be named exactly by no file, so nothing in a fresh run
+    moves past spent files -- dropping would buy a search a day for nothing."""
+    names = [u"Mushoku Tensei - %d.mkv" % n for n in range(15, 22)]
+    lab = _own_file_lab(tmp_path, names)
+    _spent_before_the_settle(lab, monkeypatch)
+    key = resolution.cache_key(u"Mushoku Tensei")
+    lab.downloads[:] = []
+    report = lab.run(retry_now=True)
+    assert not lab.downloads and report.shows[0].cached and _all_spent(report.results), (
+        u"the control", lab.downloads, report.results)
+    assert lab.resolutions.get(key).entry_id == 1927, report.shows[0].notes
+
+
+# ---------------------------------------------------------------------------
+# ⭐ HATO-MUSHOKU (2026-12-11) -- a confident pick's files end; its next part has the rest
+# ---------------------------------------------------------------------------
+
+#: Sonic's own names, on 2026-12-11 (E12-E14 added 00:44).
+JUDAS = [u"[Judas] Mushoku Tensei - S01E%02d.mkv" % n for n in range(1, 15)]
+
+
+def _by_name(results):
+    u"""A run's rows in the videos' name order. ⚠ The run keeps tsubasa's listing order, which is
+    the folder's: sorted on NTFS, not on ext4 or APFS (hato 1.5.2's PR: red on Linux and macOS CI)."""
+    return sorted(results, key=lambda r: r.name)
+
+
+def _says_episode(name, episode):
+    u"""Does a recorded file name (1426's, 3547's) say this episode of season 1, in any of
+    the shapes its releases write? ⚠ Funimation's `S1 Part 2 - E01` is the cour's own count
+    (its 12), so it says 1."""
+    e = u"%02d" % episode
+    return any(re.search(p, name) for p in (
+        u"S01E%s\\." % e, u"\\[%s\\]" % e, u" - %s(v2)? " % e,
+        u"Reincarnation %s \\(non SDH\\)" % e, u"^\\[ALF\\] Mushoku Tensei %s " % e))
+
+
+def _own_episode_lab(tmp_path, names, client=None):
+    u"""The tied recordings with the timing as the real run gave it on 2026-12-11: a file
+    holds only for the episode it is (`_says_episode`)."""
+    lab = Lab(tmp_path, names=names)
+    lab.client = client or TiedEntries()
+
+    def engine(pairs, **kwargs):
+        (video, _subtitle), = list(pairs)
+        episode = int(re.search(u"S01E([0-9]+)", os.path.basename(video)).group(1))
+        own = _says_episode(lab.downloads[-1], episode)
+        return port.stub_engine(**({"outcome": port.CONFIDENT} if own else
+                                   {"outcome": port.REFUSED,
+                                    "reason": u"the timing does not hold"}))(pairs, **kwargs)
+
+    lab.engine = engine
+    return lab
+
+
+def _add_videos(lab, names):
+    for name in names:
+        (lab.media / name).write_bytes(b"\x1aE\xdf\xa3" + name.encode("utf-8"))
+
+
+class TiedWithoutPart(TiedEntries):
+    u"""The same recordings with *Part 2* (3547) and its special (3546) gone from the
+    search: a season jimaku keeps in ONE entry."""
+
+    def search(self, query=None, *, anime=True, anilist_id=None):
+        return [e for e in TiedEntries.search(self, query, anime=anime, anilist_id=anilist_id)
+                if e["id"] not in (3547, 3546)]
+
+
+def _part_key(lab):
+    return resolution.next_part_key(u"Mushoku Tensei", 1, None, 1426)
+
+
+def test_sonics_judas_past_the_confident_entry_is_found_on_its_next_part(tmp_path):
+    u"""🚨 HATO-MUSHOKU, Sonic 2026-12-11:
+    `[Judas] Mushoku Tensei - S01E12`, `E13`, `E14`, added beside E01-E11, wait for ever.
+    `S01` makes the show season 1: 1426, CONFIDENT, remembered -- and 1426 lists 1-11.
+    *Part 2* (3547) lists `S01E12`… by name and was never asked (a confident entry missing
+    an episode waits; a cache hit holds no runners-up). ⭐ Its next part is asked, for the
+    videos past the end only, and a file is taken only when it names the episode."""
+    lab = _own_episode_lab(tmp_path, JUDAS[:11])
+    first = lab.run()
+    show, = first.shows
+    assert [r.outcome for r in first.results] == [pipeline.CONFIDENT] * 11, (
+        u"the control: E01-E11 on 1426", [(r.name, r.outcome, r.reason) for r in first.results])
+    assert show.resolved.entry_id == 1426 and not show.resolved.low_confidence, show.resolved
+
+    _add_videos(lab, JUDAS[11:])
+    lab.now[0] += timedelta(days=2)
+    lab.client.entries, lab.downloads[:] = [], []
+    before = lab.client.metered
+    report = lab.run()
+    show, = report.shows
+    rows = [r for r in _by_name(report.results) if r.outcome != pipeline.SKIPPED]
+    assert [(r.name, r.outcome) for r in rows] == [
+        (name, pipeline.CONFIDENT) for name in JUDAS[11:]], [
+        (r.name, r.outcome, r.reason) for r in report.results]
+    assert [r.jimaku_entry for r in rows] == [3547] * 3, [r.jimaku_entry for r in rows]
+    assert lab.client.entries == [1426, 3547], lab.client.entries
+    assert lab.client.metered - before == 3, (
+        u"1426's listing, ONE search (a cache hit holds no runners-up), 3547's listing")
+    assert not [n for n in lab.downloads if u"Part 2 - E" in n], (
+        u"a file of the cour's own count was downloaded: %s" % lab.downloads)
+    assert show.resolved.entry_id == 1426, u"the confident pick was replaced"
+    assert lab.resolutions.get(resolution.cache_key(u"Mushoku Tensei", 1)).entry_id == 1426
+    assert lab.resolutions.get(_part_key(lab)).entry_id == 3547
+    assert [n for n in show.notes if u"lists nothing past episode 11" in n
+            and u"3 video(s)" in n], show.notes
+
+
+def test_a_remembered_next_part_is_listed_with_no_search_and_never_replaces_the_pick(tmp_path):
+    u"""⭐ The cost claim: once found, the next part is remembered -- a later run lists it
+    with no search. ⛔ And its files refused by timing never move the show off its pick."""
+    lab = _own_episode_lab(tmp_path, JUDAS[:11])
+    lab.run()
+    _add_videos(lab, JUDAS[11:12])
+    lab.now[0] += timedelta(days=2)
+    lab.engine = lambda pairs, **kwargs: port.stub_engine(
+        outcome=port.REFUSED, reason=u"the timing does not hold")(pairs, **kwargs)
+    refused = lab.run()
+    row, = [r for r in refused.results if r.outcome != pipeline.SKIPPED]
+    assert row.outcome == pipeline.REFUSED and row.attempts, (row.outcome, row.reason)
+    assert lab.resolutions.get(_part_key(lab)).entry_id == 3547
+    first = set(a.name for a in row.attempts)
+
+    # ⚠ 3547 offers SIX files naming E12 and a run tries `--candidates` (3): the next run
+    # tries the other three -- never one it refused (HATO-MUSHOKU s5: the test had assumed
+    # the first run spent them all).
+    lab.now[0] += timedelta(days=2)
+    lab.client.entries = []
+    before = lab.client.metered
+    again = lab.run()
+    row, = [r for r in again.results if r.outcome != pipeline.SKIPPED]
+    assert row.outcome == pipeline.REFUSED and row.attempts, (row.outcome, row.reason)
+    assert not first & set(a.name for a in row.attempts), u"a refused file was downloaded again"
+    assert lab.client.entries == [1426, 3547] and lab.client.metered - before == 2, (
+        u"a remembered next part searched again", lab.client.entries)
+    assert again.shows[0].resolved.entry_id == 1426
+
+    # Every exact file refused: nothing downloaded, still no search, the pick kept.
+    lab.now[0] += timedelta(days=2)
+    lab.client.entries = []
+    downloads = len(lab.downloads)
+    spent = lab.run()
+    row, = [r for r in spent.results if r.outcome != pipeline.SKIPPED]
+    assert row.outcome == pipeline.REFUSED and not row.attempts, (row.outcome, row.reason)
+    assert len(lab.downloads) == downloads, lab.downloads[downloads:]
+    assert lab.client.entries == [1426, 3547], lab.client.entries
+    assert spent.shows[0].resolved.entry_id == 1426
+    assert lab.resolutions.get(resolution.cache_key(u"Mushoku Tensei", 1)).entry_id == 1426
+
+
+def test_a_confident_entry_with_every_episode_lists_no_other_entry(tmp_path):
+    u"""⛔ The guard that keeps it free: no video past the pick's last episode, no search
+    and no other listing -- and nothing remembered."""
+    lab = _own_episode_lab(tmp_path, JUDAS[:11])
+    report = lab.run()
+    assert [r.outcome for r in report.results] == [pipeline.CONFIDENT] * 11, report.results
+    assert lab.client.entries == [1426], lab.client.entries
+    assert lab.resolutions.get(_part_key(lab)) is None
+
+
+def test_a_season_with_no_other_entry_waits_as_before_and_asks_once(tmp_path):
+    u"""⛔ A season jimaku keeps in one entry: the video past its end waits, as it always
+    did. The fresh identification's own search answered *no next part* for no call, and
+    that answer is remembered -- the next run (a cache hit) searches nothing."""
+    lab = _own_episode_lab(tmp_path, JUDAS[:12], client=TiedWithoutPart())
+    report = lab.run()
+    assert [r.outcome for r in _by_name(report.results)] == (
+        [pipeline.CONFIDENT] * 11 + [pipeline.NOT_FOUND]), [
+        (r.name, r.outcome, r.reason) for r in report.results]
+    assert lab.client.entries == [1426] and lab.client.metered == 2, (
+        u"the fresh search's own answer was not read: searched again", lab.client.metered)
+    assert lab.resolutions.get(_part_key(lab)).entry_id == 1426, u"no next part, remembered"
+
+    lab.now[0] += timedelta(days=2)
+    lab.client.entries = []
+    before = lab.client.metered
+    again = lab.run()
+    row, = [r for r in again.results if r.outcome != pipeline.SKIPPED]
+    assert row.outcome == pipeline.NOT_FOUND, (row.outcome, row.reason)
+    assert lab.client.entries == [1426] and lab.client.metered - before == 1, (
+        u"a cache hit searched again for a next part already known not to exist")
+
+
+def test_a_dry_run_asks_no_next_part(tmp_path):
+    u"""⛔ A dry run writes nothing -- the next part's memory either -- and asks nothing."""
+    lab = _own_episode_lab(tmp_path, JUDAS)
+    report = lab.run(dry_run=True)
+    assert 3547 not in lab.client.entries, lab.client.entries
+    assert lab.resolutions.get(_part_key(lab)) is None
+    assert [r.outcome for r in _by_name(report.results)][11:] == [pipeline.NOT_FOUND] * 3, [
+        (r.name, r.outcome, r.reason) for r in report.results]
+
+
+def test_a_low_confidence_pick_is_never_given_a_next_part(tmp_path):
+    u"""⛔ LOW CONFIDENCE has its own moves (the settle, the second chances, the drop): a
+    next part of a pick that may be the wrong show is not looked for."""
+    lab = _own_episode_lab(tmp_path, JUDAS[:11])
+    lab.run()
+    key = resolution.cache_key(u"Mushoku Tensei", 1)
+    lab.resolutions.put(key, lab.resolutions.get(key)._replace(low_confidence=True))
+    _add_videos(lab, JUDAS[11:12])
+    lab.now[0] += timedelta(days=2)
+    lab.client.entries = []
+    before = lab.client.metered
+    lab.run()
+    assert 3547 not in lab.client.entries and lab.client.metered - before == 1, (
+        lab.client.entries)
+    assert lab.resolutions.get(_part_key(lab)) is None
+
+
+def test_only_the_same_title_followed_by_its_part_is_a_next_part():
+    u"""⛔ The recorded search's names: *Part 2* of 1426 is 3547; its special (3546), the
+    other seasons and another season's *Part 2* are not 1426's next part."""
+    pick = u"Mushoku Tensei: Isekai Ittara Honki Dasu"
+    assert resolution.part_number(pick, pick + u" Part 2") == 2
+    assert resolution.part_number(pick, pick + u" Cour 3") == 3
+    for other in (pick + u" Part 2 - Eris no Goblin Toubatsu",
+                  u"Mushoku Tensei II: Isekai Ittara Honki Dasu Part 2",
+                  u"Mushoku Tensei III: Isekai Ittara Honki Dasu", pick, pick + u" Part 1",
+                  pick + u" 2nd Season"):
+        assert resolution.part_number(pick, other) is None, other
+    assert resolution.part_number(u"", u"Part 2") is None
+    assert resolution.part_number(u"Mushoku Tensei", u"Sousou Frieren Part 2") is None
+    assert resolution.part_number(u"Mushoku Tensei II: Isekai Ittara Honki Dasu",
+                                  u"Mushoku Tensei II: Isekai Ittara Honki Dasu Part 2") == 2
+
+
+class _GappedEntries(TiedEntries):
+    u"""1426 with its episode 05 files gone: a gap INSIDE the entry, not past its end."""
+
+    def files(self, entry_id):
+        listed = TiedEntries.files(self, entry_id)
+        if entry_id == 1426:
+            listed = [f for f in listed if not _says_episode(f["name"], 5)]
+        return listed
+
+
+def test_a_gap_inside_the_entry_is_not_past_its_end(tmp_path):
+    u"""⛔ Only a video PAST the pick's newest episode asks for a next part: E05 missing
+    from 1426's own list waits as it always did, and nothing else is searched or listed."""
+    lab = _own_episode_lab(tmp_path, JUDAS[:11], client=_GappedEntries())
+    report = lab.run()
+    by_name = dict((r.name, r.outcome) for r in report.results)
+    assert by_name[JUDAS[4]] == pipeline.NOT_FOUND, by_name
+    assert lab.client.entries == [1426], lab.client.entries
+    assert lab.resolutions.get(_part_key(lab)) is None
+
+
+class _PartGone(TiedEntries):
+    def files(self, entry_id):
+        if entry_id == 3547:
+            self.metered += 1
+            self.entries.append(entry_id)
+            raise client_module.EntryNotFound(u"jimaku has no entry 3547")
+        return TiedEntries.files(self, entry_id)
+
+
+def test_a_next_part_jimaku_no_longer_has_is_forgotten_and_the_video_waits(tmp_path):
+    u"""⭐ A part jimaku answers 404 for is remembered as none -- the search still lists
+    it, so looking again would cost a search and a 404 a run -- and the video keeps its
+    wait; the pick stays."""
+    lab = _own_episode_lab(tmp_path, JUDAS[:12], client=_PartGone())
+    report = lab.run()
+    assert [r.outcome for r in _by_name(report.results)][11] == pipeline.NOT_FOUND, report.results
+    assert lab.client.entries == [1426, 3547], lab.client.entries
+    assert lab.resolutions.get(_part_key(lab)).entry_id == 1426, u"no next part, remembered"
+    assert report.shows[0].resolved.entry_id == 1426
+
+
+def test_clearing_the_cache_counts_shows_not_their_remembered_parts(tmp_path):
+    u"""⚠ `hato state --clear` says how many SHOWS it forgets: a remembered next part is
+    not one."""
+    lab = _own_episode_lab(tmp_path, JUDAS[:12], client=TiedWithoutPart())
+    lab.run()
+    assert lab.resolutions.get(_part_key(lab)) is not None, u"the control"
+    assert lab.resolutions.clear(dry_run=True) == 1
+
+
+def test_a_fresh_identification_finds_the_next_part_in_its_own_search(tmp_path):
+    u"""⭐ The whole folder on its first run: E01-E11 on 1426, E12-E14 on its *Part 2* --
+    read from the identification's own search (no second one), listed once."""
+    lab = _own_episode_lab(tmp_path, JUDAS)
+    report = lab.run()
+    assert [r.outcome for r in report.results] == [pipeline.CONFIDENT] * 14, [
+        (r.name, r.outcome, r.reason) for r in report.results]
+    assert [r.jimaku_entry for r in _by_name(report.results)] == [1426] * 11 + [3547] * 3
+    assert lab.client.entries == [1426, 3547] and lab.client.metered == 3, (
+        lab.client.entries, lab.client.metered)
+
+
+class _Handed(object):
+    u"""Records what the run hands to Surasura (`connect.Handoff.keep`)."""
+    kept = []
+
+    def __init__(self, *args, **kwargs):
+        self.notes = []
+
+    def keep(self, **record):
+        _Handed.kept.append(record)
+
+    def retry(self):
+        pass
+
+
+def test_a_video_placed_from_the_next_part_hands_over_that_entry(tmp_path, monkeypatch):
+    u"""⚠ A file from *Part 2* is kept in *Part 2*'s folder, as 15v2-21v2's are: what goes
+    to Surasura names the same entry (3547), never the pick it was found beside."""
+    monkeypatch.setattr(pipeline.connect, "refresh", lambda *args, **kwargs: None)
+    monkeypatch.setattr(pipeline.connect, "Handoff", _Handed)
+    _Handed.kept = []
+    lab = _own_episode_lab(tmp_path, JUDAS[10:12])
+    lab.run()
+    ids = dict((os.path.basename(r["video"]), r["jimaku_entry_id"]) for r in _Handed.kept)
+    assert ids == {JUDAS[10]: 1426, JUDAS[11]: 3547}, ids
+    part, = [r for r in _Handed.kept if r["jimaku_entry_id"] == 3547]
+    assert part["show"]["title"].endswith(u"Part 2"), part["show"]
+
+
+def test_a_next_part_file_must_name_the_videos_own_episode_and_season():
+    u"""⛔ What a fit's offset made of a file is not what it names: a part's `E02` read as
+    the season's 13 is never E13's file, and neither is another season's `S02E13`. Only
+    the video's own number, with no season or the video's own, is exact."""
+    from types import SimpleNamespace as Info
+    video = Info(episode=13, season=1)
+    assert pipeline._names_the_episode(Info(episode=13, season=None), video)
+    assert pipeline._names_the_episode(Info(episode=13, season=1), video)
+    assert not pipeline._names_the_episode(Info(episode=2, season=None), video), (
+        u"a file of the part's own count passed as the season's episode")
+    assert not pipeline._names_the_episode(Info(episode=13, season=2), video), (
+        u"another season's episode 13 passed")
+
+
+def test_forgetting_a_show_forgets_its_next_part(tmp_path):
+    u"""⭐ A show identified again asks once more whether jimaku has a part: `_forget`
+    drops the remembered next part with the show's own resolution."""
+    lab = _own_episode_lab(tmp_path, JUDAS)
+    report = lab.run()
+    assert lab.resolutions.get(_part_key(lab)).entry_id == 3547
+    show = report.shows[0]
+    run = type("Run", (object,), {})()        # the two things `_forget` reads off a run
+    run.where, run.resolutions = u"jimaku", lab.resolutions
+    pipeline._Run._forget(run, show, u"identified again")
+    assert lab.resolutions.get(_part_key(lab)) is None, u"the next part outlived its show"
+    assert lab.resolutions.get(resolution.cache_key(u"Mushoku Tensei", 1)) is None
+

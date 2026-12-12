@@ -74,6 +74,7 @@ DB costs a skipped fetch, never an overwrite.
 * ⚠ **It does not open archives.** See `_archive_note` -- a recorded defect.
 """
 import os
+import re
 import time
 import traceback
 from collections import OrderedDict
@@ -87,7 +88,7 @@ from hato import connect
 from hato import relations as _relations
 from hato import untimed as _untimed
 from hato.cache import Cache
-from hato.resolution import CLOSE, Resolved, cache_key, identify
+from hato.resolution import CLOSE, Resolved, cache_key, identify, next_part, next_part_key
 
 #: The outcomes. The first four are `03-permissions.md`'s and `hato/state.py`'s;
 #: the last two are shapes a RUN has and a stored attempt does not.
@@ -459,7 +460,7 @@ class ShowReport(object):
     u"""One show, as the run saw it -- the block 5a prints above its videos."""
 
     __slots__ = ("title", "season", "year", "videos", "resolved", "reason", "api_calls",
-                 "files_listed", "results", "notes", "alternates")
+                 "files_listed", "results", "notes", "alternates", "cached")
 
     def __init__(self, title, season, videos, year=None):
         self.title = title
@@ -481,6 +482,9 @@ class ShowReport(object):
         #: has nothing in that range, and the run stopped there with the alternates
         #: already in hand and unused.
         self.alternates = []
+        #: ⭐ HATO-MUSHOKU -- `resolved` came from the resolution cache: nothing was asked,
+        #: so `alternates` is empty and no second chance or settle can move past it.
+        self.cached = False
 
     @property
     def entry(self):
@@ -647,6 +651,12 @@ class _Run(object):
         #: file is found; and the kept originals by size, walked only after a clear.
         self._placed = None
         self._kept_by_size = None
+        #: ⭐ HATO-MUSHOKU -- video keys whose every candidate was already refused
+        #: (`_candidates`' *already* ending): nothing downloaded, so no attempt to count
+        self._spent = set()
+        #: ⭐ HATO-MUSHOKU -- video key -> the next part (`_next_part`) its row came from: its
+        #: hand-off names that entry, as its kept original's folder does.
+        self._from_parts = {}
 
     # -- the whole run ------------------------------------------------------
 
@@ -1036,7 +1046,7 @@ class _Run(object):
         alignment, files = self._escalate(show, needing, alignment, files)
         alignment, files = self._archives_pass(show, needing, alignment, files)
         self._archive_note(show, files)
-        seen_groups, refused, confident, offered = set(), 0, 0, 0
+        seen_groups, refused, confident, offered, spent = set(), 0, 0, 0, 0
         results = []
         for video, root in needing:
             self._done += 1
@@ -1047,6 +1057,8 @@ class _Run(object):
             results.append((video, root, result))
             if result.attempts and result.outcome == REFUSED:
                 refused += 1
+            elif result.outcome == REFUSED and _key(str(video.path)) in self._spent:
+                spent += 1
             if result.outcome == CONFIDENT:
                 confident += 1
             # ⚠ ANY FILE, IN ANY FORMAT -- deliberately not `_takes` (9a). This
@@ -1066,6 +1078,7 @@ class _Run(object):
             retried = self._retry_on_another_entry(show, results, seen_groups)
             if retried is not None:
                 results, refused, confident = retried, 0, 1
+        results = self._next_part(show, results, seen_groups)
         for _video, _root, result in results:
             self._keep_result(show, result)
         if not offered and show.resolved.low_confidence and not show.resolved.movie:
@@ -1107,6 +1120,33 @@ class _Run(object):
             self._forget(show, u"Every video tried on this show was refused by timing, so its "
                                u"cached resolution was dropped -- the next run identifies it "
                                u"again.")
+        elif (spent and not confident and show.cached
+              and show.resolved.low_confidence and not show.resolved.movie
+              and not self.s.dry_run and _unnamed(needing, files) is not None):
+            # 🚨 HATO-MUSHOKU, Sonic 2026-12-10 on 1.5.1: `Mushoku Tensei - 15v2` listed 37
+            # files refused in 1.5.0's runs, and the settle that shipped for it never ran.
+            # Those runs left season 2's entry REMEMBERED, LOW CONFIDENCE; once every file
+            # it offers was refused, a run downloads nothing -- the *already refused*
+            # ending carries no attempt, so the rule above never fired and the cache was
+            # never dropped: the same row on every run, for ever. A cache hit holds no
+            # runners-up, so neither the settle nor a second chance can move past it.
+            # ⭐ A spent LOW CONFIDENCE pick is evidence against itself, as a fresh refusal
+            # is: dropped, and the next run's identification gets the runners-up back for
+            # the settle (`_settle_by_names`), which moves to an entry naming the videos.
+            # ⚠ The guards, each what keeps it cheap: only when that settle could move
+            # (`_unnamed`: a video with a provider, and the pick names none of them) --
+            # nothing else in a fresh run moves past spent files; a REMEMBERED pick only (a
+            # fresh one had its settle this run); LOW CONFIDENCE only (a confident one
+            # identifies to the same answer); never a film; never on a dry run, which
+            # writes nothing. Cost: one search and at most `TIED_ENTRIES` listings on the
+            # next run. ⚠ A show no tied entry names comes back to the same pick, cached
+            # again, and is dropped again on the run after: that cost every second run,
+            # each spent video waiting a day between (its soft negative).
+            self._forget(show, u"For %d video(s) here, every file entry %d (%s) offers had "
+                               u"already been refused by timing in earlier runs, and the match "
+                               u"was LOW CONFIDENCE, so its cached resolution was dropped -- "
+                               u"the next run identifies the show again."
+                         % (spent, show.resolved.entry_id, show.resolved.entry_name))
 
     def _keep_result(self, show, result):
         # ⭐ RUNBOOK 14c -- a video the setting asked to TAKE OUT, downloaded for
@@ -1155,7 +1195,8 @@ class _Run(object):
         u"""⭐ LAYER 16 -- one kept file to Surasura, its record built FROM THE ROAD
         (`connect.verdict_of`): never `timed` for a file tsubasa did not time."""
         verdict, tier = connect.verdict_of(result)
-        resolved = show.resolved if result.taken_from is None else None
+        resolved = (self._from_parts.get(_key(result.video), show.resolved)
+                    if result.taken_from is None else None)
         taken = result.taken_from or {}
         self.handoff.keep(
             video=result.video, subtitle_path=result.output_path, verdict=verdict,
@@ -1198,6 +1239,14 @@ class _Run(object):
             return
         if dropped:
             show.notes.append(why)
+        if show.resolved is not None:
+            # ⭐ HATO-MUSHOKU -- its next part goes with it: identified again as the same
+            # entry, the show asks once more whether jimaku has a part since.
+            try:
+                self.resolutions.forget(next_part_key(show.title, show.season, show.year,
+                                                      show.resolved.entry_id))
+            except (_client.EmptyQuery, ValueError, TypeError):
+                pass
 
     # -- the free half of the read rule, per video --------------------------
 
@@ -2001,6 +2050,7 @@ class _Run(object):
             return False
         show.resolved = ident.resolved
         show.reason = ident.reason
+        show.cached = bool(ident.cached)
         # ⭐ Keep the runners-up. They cost nothing here -- the search already
         # scored them -- and they are the only thing that lets `_escalate` move
         # past an entry that turns out to hold none of this folder's episodes.
@@ -2103,12 +2153,8 @@ class _Run(object):
         if (resolved is None or resolved.movie or not resolved.low_confidence
                 or not show.alternates):
             return files
-        names = [os.path.basename(str(video.path)) for video, _r in needing]
-        # ⛔ No video with a provider (`Show - 15.mkv`): `tier`'s exact needs one, so no
-        # listing could name a video -- listing the tied would be metered calls for nothing.
-        if not any(_untimed.provider(name) is not None for name in names):
-            return files
-        if _untimed.named_exactly(names, [f.get(u"name") for f in files]):
+        names = _unnamed(needing, files)
+        if names is None:
             return files
         tied = [c for c in show.alternates
                 if resolved.score - c.score <= CLOSE][:TIED_ENTRIES]
@@ -2398,6 +2444,104 @@ class _Run(object):
             show.api_calls += self.client.metered - before
         return None
 
+    def _next_part(self, show, results, seen_groups):
+        u"""⭐ A CONFIDENT pick's files end before a video: its next part. -> results
+
+        🚨 HATO-MUSHOKU, Sonic 2026-12-11:
+        `[Judas] Mushoku Tensei - S01E12`, `E13`, `E14` waited for ever. Their `S01` makes
+        them season 1, CONFIDENT on 1426, which lists episodes 1-11; jimaku keeps the
+        season's second cour as *Part 2* (3547), which lists `S01E12`… by name, and nothing
+        ever asked it -- a confident entry missing an episode is 06 §2's NOT_FOUND with a
+        retry date (`_escalate`), and a cache hit holds no runners-up at all.
+
+        ⭐ For the videos past the pick's newest episode only (`_past_the_end`), the same
+        title and season's next part (`resolution.next_part`: remembered, one search at
+        most per pick) is listed -- one metered call a run while such a video waits -- and
+        a file of it is a candidate only when it NAMES the video's own episode (its number,
+        no season or the video's), so no fit's offset ever moves one onto another episode.
+        The timing still decides. ⛔ The pick is never replaced: its own episodes stay its
+        own, and the resolution cache keeps it. What a placed video hands to Surasura names
+        the part (`_from_parts`), as its row and its kept original's folder do. ⛔ Never LOW CONFIDENCE (the settle and the
+        second chances are that case's), never a film, never on a dry run (it writes the
+        memory), never off jimaku, never a video on the untimed road.
+        """
+        resolved = show.resolved
+        if (resolved is None or resolved.movie or resolved.low_confidence
+                or self.where != u"jimaku" or self.s.dry_run):
+            return results
+        waiting = [i for i, (video, _root, res) in enumerate(results)
+                   if _past_the_end(video, res) and _key(str(video.path)) not in self._road]
+        if not waiting:
+            return results
+        before = self.client.metered
+        try:
+            try:
+                part = next_part(show.title, season=show.season, year=show.year,
+                                 pick=resolved, candidates=show.alternates,
+                                 searched=not show.cached, client=self.client,
+                                 cache=self.resolutions)
+            except _STOPPERS as exc:
+                raise _Stop(str(exc))
+            except (_client.EmptyQuery, ValueError) + _SHOW_FAILURES:
+                return results
+            if part is None:
+                return results
+            try:
+                files = self._entry_files(part.entry_id)
+            except _client.EntryNotFound:
+                # ⚠ Remembered as NO next part (the pick's own id), not forgotten: the search
+                # still lists it, so a forgotten one costs a search and a 404 every run.
+                # Identified again (`_forget`), the show asks once more.
+                self.resolutions.put(next_part_key(show.title, show.season, show.year,
+                                                   resolved.entry_id),
+                                     resolved._replace(score=0.0, low_confidence=False))
+                return results
+            except _SHOW_FAILURES:
+                return results
+            return self._from_part(show, part, files, results, waiting, seen_groups)
+        finally:
+            show.api_calls += self.client.metered - before
+
+    def _from_part(self, show, part, files, results, waiting, seen_groups):
+        u"""`_next_part`'s second half: the waiting videos tried on the part's exact files."""
+        resolved = show.resolved
+        videos = [results[i][0] for i in waiting]
+        # ⚠ `episodes.align`, not `_align`: the fit's notes are about the part's numbering
+        # against these few videos, not the show's, and would read as the show's.
+        with self.cache.workdir(u"align") as work:
+            trial = episodes.align(files, videos, workdir=work, movie=False,
+                                   bridge=_relations.for_entry(part.anilist_id))
+        newest = min(results[i][2].newest_offered for i in waiting)
+        placed = []
+        show.resolved = part
+        try:
+            for i in waiting:
+                video, root, old = results[i]
+                path = str(video.path)
+                exact = [c for c in trial.per_video.get(path) or ()
+                         if _names_the_episode(c.info, video)
+                         and not _PART_COUNT.search(c.file.get(u"name") or u"")]
+                if not exact:
+                    continue
+                trial.per_video[path] = exact
+                # ⚠ The part's own ending replaces the wait, whatever it is: it is the
+                # row this run recorded last, and what the next run reads.
+                new = self._candidates(show, trial, video, root, seen_groups)
+                results[i] = (video, root, new)
+                if new.outcome == CONFIDENT:
+                    placed.append(video)
+                    self._from_parts[_key(path)] = part
+        finally:
+            show.resolved = resolved
+        if placed:
+            show.notes.append(
+                u"Entry %d (%s) lists nothing past episode %s; %d video(s) past it were "
+                u"placed from %d (%s), the same title's next part, whose files name those "
+                u"episodes exactly."
+                % (resolved.entry_id, resolved.entry_name, _fmt_number(newest),
+                   len(placed), part.entry_id, part.entry_name))
+        return results
+
     def _candidates(self, show, alignment, video, root, seen_groups):
         path = str(video.path)
         if _key(path) in self._road:
@@ -2472,6 +2616,7 @@ class _Run(object):
         cap = self.s.candidates + (LOW_CONFIDENCE_EXTRA if show.resolved.low_confidence else 0)
 
         if not fresh:
+            self._spent.add(_key(path))
             # 🚨 D4 (RUNBOOK 8d): this ending passes NO attempts -- nothing was
             # downloaded this run -- so the pick row it made had nothing to pick.
             # Every one of those candidates is in `earlier`, file and all.
@@ -2758,6 +2903,48 @@ class _Run(object):
             outcome=outcome, reason=reason, output_path=output_path,
             kept_path=kept_path, match_rate=match_rate, untimed=untimed,
             written_size=written_size, written_mtime_ns=written_mtime_ns)
+
+
+#: ⭐ HATO-MUSHOKU -- a file of a next part that says `Part 2` / `Cour 2` counts in the
+#: part's OWN numbering (`[Funimation] Mushoku Tensei S1 Part 2 - E12` is the season's
+#: 23): its number is not the video's episode, whatever it reads as.
+_PART_COUNT = re.compile(r"(?i)\b(?:part|cour)[ ._-]*[0-9]+\b")
+
+
+def _past_the_end(video, result):
+    u"""⭐ HATO-MUSHOKU -- a NOT_FOUND video whose episode is past the newest the entry
+    offers in its own numbering (`episodes.newest_offered`). ⛔ Unknown numbering is never
+    past anything."""
+    newest = result.newest_offered
+    episode = getattr(video, "episode", None)
+    return (result.outcome == NOT_FOUND and newest is not None
+            and type(episode) in (int, float) and episode > newest)
+
+
+def _names_the_episode(info, video):
+    u"""⭐ HATO-MUSHOKU -- a file NAMES the video's episode: the same number, and no season
+    or the video's own. ⛔ What a fit's offset made of it is not what it names."""
+    return (getattr(info, "episode", None) == video.episode
+            and getattr(info, "season", None) in (None, video.season))
+
+
+def _fmt_number(number):
+    return u"%d" % number if float(number).is_integer() else u"%s" % number
+
+
+def _unnamed(needing, files):
+    u"""The videos' names, when a tied entry's listing could settle the show by them. ->
+    [name] or None
+
+    ⛔ None when no video has a provider (`Show - 15.mkv`): `tier`'s exact needs one, so no
+    listing could name a video -- listing the tied would be metered calls for nothing. And
+    None when `files` (the pick's) already names one exactly: the pick is the show."""
+    names = [os.path.basename(str(video.path)) for video, _r in needing]
+    if not any(_untimed.provider(name) is not None for name in names):
+        return None
+    if _untimed.named_exactly(names, [f.get(u"name") for f in files]):
+        return None
+    return names
 
 
 def read_tried(names_tried, cache):
