@@ -78,6 +78,10 @@ SCHEMA_VERSION = 1
 #: The first element of every key. ⚠ Bump it if the key's normalisation ever
 #: changes, so a stored key can never match one made another way.
 KEY_VERSION = "hato-resolution-v1"
+#: ⭐ HATO-MUSHOKU (2026-12-11) -- a confident pick's NEXT PART, remembered beside it
+#: (`next_part`): its own key kind, so an older hato, which asks only `KEY_VERSION` keys,
+#: never reads one.
+NEXT_PART_KEY_VERSION = "hato-next-part-v1"
 
 SOURCE_JIMAKU = "jimaku"
 SOURCE_ANIME_FALSE = "jimaku anime=false"
@@ -187,12 +191,26 @@ def cache_key(title, season=None, year=None):
                       separators=(",", ":"))
 
 
+def next_part_key(title, season, year, entry_id):
+    """-> the key `next_part` remembers under: the show's own key AND the pick it is the
+    next part of -- a show identified again as another entry never reads this one's."""
+    query, season, year, _ = _parts(title, season, year)
+    if type(entry_id) is not int or entry_id <= 0:
+        raise ValueError("entry_id must be jimaku's positive integer id, got %r" % (entry_id,))
+    return json.dumps([NEXT_PART_KEY_VERSION, _key_title(query), season, year, entry_id],
+                      ensure_ascii=False, separators=(",", ":"))
+
+
 def _checked_key(key):
     try:
         parts = json.loads(key) if isinstance(key, str) else None
     except ValueError:
         parts = None
-    if not (isinstance(parts, list) and len(parts) == 4 and parts[0] == KEY_VERSION
+    shape = (isinstance(parts, list) and (
+        (len(parts) == 4 and parts[0] == KEY_VERSION)
+        or (len(parts) == 5 and parts[0] == NEXT_PART_KEY_VERSION
+            and type(parts[4]) is int and parts[4] > 0)))
+    if not (shape
             and isinstance(parts[1], str) and parts[1]
             and (parts[2] is None or type(parts[2]) is int)
             and (parts[3] is None or type(parts[3]) is int)):
@@ -467,6 +485,68 @@ def identify(title, *, season=None, year=None, client, cache, kitsu=None):
 
 
 # ---------------------------------------------------------------------------
+# ⭐ HATO-MUSHOKU (2026-12-11) -- a confident pick's next part
+# ---------------------------------------------------------------------------
+
+#: The words that make an entry the next PART of the same title and season.
+_PART_WORDS = ("part", "cour")
+
+
+def part_number(pick_name, name):
+    """-> N when `name` is `pick_name` followed by only `Part N` / `Cour N` (N >= 2), else None.
+
+    ⭐ jimaku keeps a season's second cour as its own entry, named as the first plus
+    *Part 2* (`Mushoku Tensei: Isekai Ittara Honki Dasu` 1426 · `… Part 2` 3547). ⛔ Nothing
+    else after it: `… Part 2 - Eris no Goblin Toubatsu` is a special, and another season's
+    `… II: … Part 2` does not start with the pick's name."""
+    pick, have = _tokens(pick_name), _tokens(name)
+    if len(have) != len(pick) + 2 or have[:len(pick)] != pick or not pick:
+        return None
+    word, number = have[-2], have[-1]
+    if word not in _PART_WORDS or not number.isdigit() or int(number) < 2:
+        return None
+    return int(number)
+
+
+def next_part(title, *, season=None, year=None, pick, candidates, searched, client, cache):
+    """-> the Resolved of `pick`'s next part (`part_number`), or None. Remembered.
+
+    🚨 HATO-MUSHOKU, Sonic 2026-12-11: `[Judas] Mushoku Tensei - S01E12…E14` waited for
+    ever: season 1 is CONFIDENT on 1426, which lists 1-11, and *Part 2* (3547), which lists
+    `S01E12`…, scores half (its *Part 2* reads as a season). The pipeline asks this only
+    when a video waits past the pick's last episode.
+
+    `searched` -- `candidates` are this run's own search (a fresh identification): read,
+    for no call. A pick from the cache has none, so ONE search is made, and the answer --
+    an entry, or none (remembered as the pick's own id) -- is kept under `next_part_key`:
+    a later run asks nothing. ⚠ A part added to jimaku after that is found only once the
+    show is identified again (its key names the pick). ⛔ A film entry is never a part."""
+    key = next_part_key(title, season, year, pick.entry_id)
+    hit = cache.get(key)
+    if hit is not None:
+        return None if hit.entry_id == pick.entry_id else hit
+    if searched:
+        pool = [(c.id, c.name, c.source) for c in candidates
+                if c.accepted and type(c.id) is int and c.id != pick.entry_id]
+    else:
+        query = _parts(title, season, year)[0]
+        pool = [(e["id"], (_entry_names(e) or [""])[0], SOURCE_JIMAKU)
+                for e in client.search(query, anime=True)
+                if _positive_int(e.get("id")) and e["id"] != pick.entry_id
+                and not (isinstance(e.get("flags"), dict) and e["flags"].get("movie") is True)]
+    parts = sorted((n, position, entry_id, name, source)
+                   for position, (entry_id, name, source) in enumerate(pool)
+                   for n in [part_number(pick.entry_name, name)] if n is not None)
+    if parts:
+        _n, _position, entry_id, name, source = parts[0]
+        found = Resolved(entry_id, name, False, 0.0, False, source)
+    else:
+        found = Resolved(pick.entry_id, pick.entry_name, False, 0.0, False, pick.source)
+    cache.put(key, found)
+    return found if parts else None
+
+
+# ---------------------------------------------------------------------------
 # the resolution cache -- its own store, one accessor
 # ---------------------------------------------------------------------------
 
@@ -589,8 +669,10 @@ class ResolutionCache(object):
             self._memory.clear()
         if not self.persistent or not self.path.is_file():
             return held
+        # ⚠ SHOWS, not rows: a show's remembered next part (`next_part_key`) is not a show.
         count = self._run(lambda conn: conn.execute(
-            "SELECT count(*) FROM resolutions").fetchone()[0], write=False)
+            "SELECT count(*) FROM resolutions WHERE key NOT LIKE ?",
+            (json.dumps([NEXT_PART_KEY_VERSION])[:-1] + "%",)).fetchone()[0], write=False)
         if count is _UNAVAILABLE or count is None:
             return held                     # ⚠ None: a repairing read set the file aside
         if not dry_run:

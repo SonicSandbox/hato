@@ -2,14 +2,14 @@
  "//": "hato's version stamp. The RELEASE NUMBER is a decision, declared with `python -m hato.dev stamp --release X.Y.Z`; the CONTENT HASH is what `stamp --check` proves has not drifted since. ⛔ Never hand-edit either -- re-run the stamper (doctrine/release §2).",
  "//stamped_at": "provenance only -- ⛔ NOT part of content_hash. A timestamp in the hash would churn on every build in an auto-committing repo (doctrine/release §2).",
  "algorithm": "sha256 over '<posix path> <sha256 of content>\\n' per file, sorted by path, utf-8. Per-file content is the file's bytes with CRLF normalised to LF unless it holds a NUL, so the hash survives git's line-ending rewrite and means the same thing on every platform.",
- "content_hash": "sha256:01ef73a14c8e41110a30cdc1b0c9b9a759324bd7ae6b0cb93d148461fb481cd9",
+ "content_hash": "sha256:ae8908af8629f49b796ae0b50507491436a54f860980bf60f6668b5ec879ccb8",
  "file_count": 92,
  "files": {
   "LICENSE": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
   "README.md": "ae7b572985e807fc9303b63d62da8e0dc8d51a78d1ffd9930a301b95c561595e",
   "THIRD_PARTY_LICENSES.md": "121cd666358b57b4a4e8808d7598a2fd953fd37003570a095d46aa4040b698cd",
   "hato-run.cmd": "914c9b0242de37c2f25d28b3fa2d3fc6e5d140a2d4d8bfc22ff52807232612c1",
-  "hato/__init__.py": "9b7d35c06b26ec6cf358e4a44a02a4c090975540d8bad328960ebdbf32febad4",
+  "hato/__init__.py": "680de5a2bf219258d38f0f1f764ce5aa4724d4e20326db67e8b852c82bb10c30",
   "hato/__main__.py": "d17604bdbbd0b30116a19ee0cead4e0d755e600681bf6cee610adb92755764fb",
   "hato/api.py": "7c3c9c1329dbe28c96de61c4cb4621ed390bfdb89ae35ec780b8e4109059b970",
   "hato/archives.py": "a64c7903575ae8a234df101dc8cbe3d3ce18e007216b69fc4c53851930d2dc34",
@@ -74,14 +74,14 @@
   "hato/lastrun.py": "1ce7df1c035283acb97ff1963ab06571534af606c5a0663941b571c644b0c409",
   "hato/names.py": "b3fea27fae2918c594159c2e5ccb097fab6a0f28fed3c855ac1d94b5c5dc851a",
   "hato/paths.py": "41d594da63db8af7983f31183e6eb424a799245b019460cbdd13ff1be2f7920a",
-  "hato/pipeline.py": "b074993ecf98903bd23a35a58757b1614bc09da2e77041f78793b93d821dadbb",
+  "hato/pipeline.py": "cafd6b52abece112ee489a8768b1cf3d9d23d423b124601a8579d087efd950c6",
   "hato/port.py": "6e24652847b06b1859fde48508cf35c3500a01e016d93572b48aa1a7d790bdac",
   "hato/present.py": "79d0dabe73a0eebcd382c1fe0d14dcec6eecbd1d7fb03b2d282b17869b42c499",
   "hato/problems.py": "28c0e69ac4c02d8a905e15ef49790f31f2080d537a78e187ba3919c0bc6b5bbb",
   "hato/rank.py": "e9579774113eb61fd22e51d3eec4f3c2048cc76433acab1b85f489e1159092a9",
   "hato/relations.py": "a6db7f9058f6965ef035b52af1191a7f6126f8813b1475a7868c475f7ca2cb99",
   "hato/report.py": "b5ea6173b025127cc5eecba9f450aa9c3c866c8372287f3fc11181d27a14bf8f",
-  "hato/resolution.py": "28adafe200add8acdeea55252d8ae9ec8b3c7819ead8d2f80b3a4ec1293ab958",
+  "hato/resolution.py": "5abd6f48b281f5179cb5bbf1aa31285f4eb74e6bdbbce872d91fdf403066017a",
   "hato/retries.py": "1e228ab0271539035f6d5604c42d149cdd86854b1a4baa105f24268a6e5ada2b",
   "hato/runlock.py": "993fb38d7647a2f70b6bba570ae01b444f615f155e9df0b7fda1b954944d8e48",
   "hato/schedule.py": "e59f3ac553ed84d91e3855a4a45e10095fe450a8003e4108b5e72a66fbc2bed9",
@@ -98,6 +98,6 @@
   "hato/watch.py": "7c3a7dca9ed3714961615e11827e3b06996413e6c48314906a3e63834a8f5f51",
   "pyproject.toml": "44db4700cbfd6b5114143de8c5560ba072b3f941971b6cbfad18c9b1e37b96de"
  },
- "release": "1.5.1",
- "stamped_at": "2026-12-10T08:31:05+00:00"
+ "release": "1.5.2",
+ "stamped_at": "2026-12-12T06:42:40+00:00"
 }
