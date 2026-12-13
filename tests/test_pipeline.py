@@ -4806,9 +4806,11 @@ class TiedEntries(object):
     def __init__(self):
         self.metered = 0
         self.entries = []
+        self.searches = 0
 
     def search(self, query=None, *, anime=True, anilist_id=None):
         self.metered += 1
+        self.searches += 1
         if not anime or anilist_id is not None:
             return []
         return json.loads((TIES / "search__query_mushoku_tensei.json").read_text(encoding="utf-8"))
@@ -4985,7 +4987,10 @@ def test_sonics_mushoku_spent_before_the_settle_is_identified_again(tmp_path, mo
     so `refused` stayed 0: no second chance, the cache never dropped, the same row for
     ever. ⭐ A LOW CONFIDENCE pick from the cache whose every file is spent is evidence
     against itself, as a fresh refusal is: dropped, and the next run's identification
-    settles the tie by the videos' names (Part 2, 3547)."""
+    settles the tie by the videos' names (Part 2, 3547).
+    ⚠ Since HATO-LAPTOP the remembered pick is looked up again before it downloads
+    (`_look_again`, test below), so this rule is the fallback for a run that could not ask
+    the search: switched off here, it is what this test measures."""
     lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
     took = _spent_before_the_settle(lab, monkeypatch)
     key = resolution.cache_key(u"Mushoku Tensei")
@@ -4993,7 +4998,10 @@ def test_sonics_mushoku_spent_before_the_settle_is_identified_again(tmp_path, mo
     assert lab.resolutions.get(key).low_confidence, u"the control: a tie, LOW CONFIDENCE"
 
     lab.downloads[:] = []
-    stuck = lab.run()
+    with monkeypatch.context() as no_search:
+        no_search.setattr(pipeline._Run, "_look_again",
+                          lambda self, show, needing, files: files)
+        stuck = lab.run()
     show, = stuck.shows
     assert [r.outcome for r in stuck.results] == [pipeline.REFUSED] * 7, stuck.results
     assert not lab.downloads and all(r.tried_before for r in stuck.results), (
@@ -5103,6 +5111,8 @@ def test_a_spent_pick_that_places_another_video_stays_remembered(tmp_path, monke
         return got
 
     monkeypatch.setattr(pipeline._Run, "_candidates", one_placed)
+    # ⚠ The spent rule's own guard: the look again (HATO-LAPTOP) would settle first.
+    monkeypatch.setattr(pipeline._Run, "_look_again", lambda self, show, needing, files: files)
     report = lab.run(retry_now=True)
     assert _all_spent([r for r in report.results if u"- 21v2 " not in r.name]), report.results
     assert lab.resolutions.get(key).entry_id == 1927, report.shows[0].notes
@@ -5306,9 +5316,12 @@ def test_a_dry_run_asks_no_next_part(tmp_path):
         (r.name, r.outcome, r.reason) for r in report.results]
 
 
-def test_a_low_confidence_pick_is_never_given_a_next_part(tmp_path):
+def test_a_low_confidence_pick_is_never_given_a_next_part(tmp_path, monkeypatch):
     u"""⛔ LOW CONFIDENCE has its own moves (the settle, the second chances, the drop): a
-    next part of a pick that may be the wrong show is not looked for."""
+    next part of a pick that may be the wrong show is not looked for.
+    ⚠ A pick that STAYS low confidence: looked up again (HATO-LAPTOP), the recorded search
+    makes this one confident (0.85, season 1), which is another test's case."""
+    monkeypatch.setattr(pipeline._Run, "_look_again", lambda self, show, needing, files: files)
     lab = _own_episode_lab(tmp_path, JUDAS[:11])
     lab.run()
     key = resolution.cache_key(u"Mushoku Tensei", 1)
@@ -5458,3 +5471,362 @@ def test_forgetting_a_show_forgets_its_next_part(tmp_path):
     assert lab.resolutions.get(_part_key(lab)) is None, u"the next part outlived its show"
     assert lab.resolutions.get(resolution.cache_key(u"Mushoku Tensei", 1)) is None
 
+
+# ---------------------------------------------------------------------------
+# ⭐ HATO-LAPTOP (2026-12-12) -- a remembered tie is looked up again before it downloads
+# ---------------------------------------------------------------------------
+
+#: What Sonic's laptop remembered for the seasonless `Mushoku Tensei` before its first run
+#: on 1.5.2 (2026-12-12 17:42): season 2, from a 1.5.0 search, LOW CONFIDENCE.
+SEASON_2_REMEMBERED = resolution.Resolved(
+    1927, u"Mushoku Tensei II: Isekai Ittara Honki Dasu", False, 0.85, True, u"jimaku", None)
+
+
+def _remembering(lab, resolved=SEASON_2_REMEMBERED, season=None, refused=True):
+    u"""The remembered pick -- and, unless `refused=False`, the history that doubts it: one
+    of its files refused on every video here in an earlier run (Sonic's laptop had 37 on
+    15v2). ⚠ One file only, so the pick still has files nobody tried: the laptop's shape."""
+    key = resolution.cache_key(u"Mushoku Tensei", season)
+    lab.resolutions.put(key, resolved)
+    if refused:
+        _refused_once(lab, resolved.entry_id)
+    return key
+
+
+def _refused_once(lab, entry_id, outcome=u"REFUSED"):
+    u"""One of the entry's subtitle files refused (or, `outcome`, an ERROR) on every video
+    here, in an earlier run."""
+    listed = json.loads((TIES / ("entries_%d_files.json" % entry_id)).read_text(encoding="utf-8"))
+    first = next(f for f in listed if f["name"].endswith((u".srt", u".ass")))
+    for path in sorted(lab.media.iterdir()):
+        lab.db.record_attempt(
+            video_hash=cache_module.video_hash(path), video_path=str(path), lang=u"ja",
+            jimaku_entry=entry_id, jimaku_filename=first["name"],
+            jimaku_size=first.get("size"), jimaku_last_modified=first.get("last_modified"),
+            subtitle_hash=None, outcome=outcome, reason=u"the timing does not hold")
+
+
+def test_sonics_laptop_remembered_season_2_is_looked_up_again_before_any_download(tmp_path):
+    u"""🚨 HATO-LAPTOP, Sonic's laptop 2026-12-12, the first run on 1.5.2: *Mushoku Tensei*
+    15v2 went from 37 files tried to 42 (best 40 %), and 15v2-21v2 waited a day more.
+
+    The laptop remembered season 2 (1927) for the seasonless names, LOW CONFIDENCE. A cache
+    hit carries no runners-up, so the settle by names had nothing to look at; and 1.5.2's
+    spent rule never fired, because 1927's fit -- *"offsets -21 to -13 fit equally"* --
+    still had an offset nobody had tried (its episode 00 files for 15v2): five more season 2
+    files per video were downloaded and refused before the pick was dropped, and the
+    videos' day-long wait held them. ⭐ A remembered LOW CONFIDENCE pick that names none of
+    the videos, where a tied entry's listing could, is looked up again first: the search
+    gives the runners-up back, the settle moves to *Part 2* (3547), the same run."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    key = _remembering(lab)
+
+    report = lab.run()
+
+    show, = report.shows
+    assert lab.client.entries[:1] == [1927], (u"the control: the remembered pick is listed",
+                                              lab.client.entries)
+    assert show.resolved.entry_id == 3547, (show.resolved, show.notes, lab.client.entries)
+    assert [r.outcome for r in _by_name(report.results)] == [pipeline.CONFIDENT] * 7, [
+        (r.name, r.outcome, r.reason) for r in report.results]
+    assert not [n for n in lab.downloads if u"Mushoku Tensei II" in n or u"S2 - " in n
+                or u".S02E" in n], (u"season 2's files were downloaded", lab.downloads)
+    assert lab.client.searches == 1, lab.client.searches
+    assert lab.client.metered <= 2 + pipeline.TIED_ENTRIES, lab.client.metered
+    assert lab.resolutions.get(key).entry_id == 3547
+
+    # ⭐ and the repointed pick asks nothing more: it names its videos.
+    again = _own_file_lab(tmp_path / "again", MUSHOKU_SECOND_HALF)
+    again.resolutions = lab.resolutions
+    again.run()
+    assert (again.client.searches, again.client.entries) == (0, [3547]), (
+        again.client.searches, again.client.entries)
+
+
+def test_sonics_spent_history_is_settled_in_one_run(tmp_path, monkeypatch):
+    u"""⭐ The same, from the history itself: 1.5.0's runs replayed until season 2 is
+    remembered with every file it and its runners-up offer spent (Sonic's 37 rows). One run
+    on this code places 15v2-21v2 from *Part 2* -- not the spent rule's two (drop, then
+    find)."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    _spent_before_the_settle(lab, monkeypatch)
+    key = resolution.cache_key(u"Mushoku Tensei")
+    assert lab.resolutions.get(key).entry_id == 1927, u"the control"
+    lab.downloads[:] = []
+    report = lab.run(retry_now=True)
+    show, = report.shows
+    assert show.resolved.entry_id == 3547, (show.resolved, show.notes)
+    assert [r.outcome for r in report.results] == [pipeline.CONFIDENT] * 7, [
+        (r.name, r.outcome, r.reason) for r in report.results]
+    assert not [n for n in lab.downloads if u"Mushoku Tensei II" in n or u"S2 - " in n
+                or u".S02E" in n], lab.downloads
+    assert lab.resolutions.get(key).entry_id == 3547
+
+
+def test_a_remembered_confident_pick_is_not_looked_up_again(tmp_path):
+    u"""⛔ A CONFIDENT pick is 06 §2's ordinary partial entry: a search would buy the same
+    answer for a metered call a run. Never asked again here."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    key = _remembering(lab, SEASON_2_REMEMBERED._replace(low_confidence=False))
+    # ⚠ A real run, not a dry one (review 1.5.3): the dry-run guard stopped this test's
+    # search before the confidence guard was ever asked.
+    report = lab.run()
+    assert lab.client.searches == 0, lab.client.searches
+    assert report.shows[0].resolved.entry_id == 1927
+    assert lab.client.entries[:1] == [1927], (key, lab.client.entries)
+
+
+def test_a_remembered_pick_that_names_a_video_is_not_looked_up_again(tmp_path):
+    u"""⛔ The pick already names one of the videos exactly: it is the show, nothing to settle
+    -- season 2's own SubsPlease name against season 2."""
+    lab = _own_file_lab(tmp_path, [u"[SubsPlease] Mushoku Tensei S2 - 01 (1080p) [EC64C8B1].mkv"])
+    _remembering(lab, season=2)
+    report = lab.run()
+    assert report.shows[0].cached, u"the control: the pick came from the cache"
+    assert lab.client.searches == 0, lab.client.searches
+
+
+def test_a_remembered_pick_no_listing_could_settle_is_not_looked_up_again(tmp_path):
+    u"""⛔ Names with no provider (`Mushoku Tensei - 15.mkv`) can be named exactly by no file,
+    so a search could move nothing: not asked."""
+    lab = _own_file_lab(tmp_path, [u"Mushoku Tensei - %d.mkv" % n for n in range(15, 22)])
+    _remembering(lab)
+    lab.run()
+    assert lab.client.searches == 0, lab.client.searches
+
+
+def test_a_dry_run_does_not_look_a_remembered_pick_up_again(tmp_path):
+    u"""⛔ A dry run writes nothing -- the resolution cache keeps its pick, as the spent rule's
+    dry run does."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    key = _remembering(lab)
+    lab.run(dry_run=True)
+    assert lab.client.searches == 0, lab.client.searches
+    assert lab.resolutions.get(key) == SEASON_2_REMEMBERED
+
+
+def test_a_search_that_fails_leaves_the_remembered_pick_to_run(tmp_path):
+    u"""⛔ The look again is a chance, never a new way to fail: a search jimaku cannot answer
+    leaves the remembered pick, and the run goes on with it as before (no ERROR row)."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    _remembering(lab)
+
+    def broken(query=None, *, anime=True, anilist_id=None):
+        lab.client.searches += 1
+        raise client_module.JimakuError(u"the search answered 502")
+
+    lab.client.search = broken
+    report = lab.run()
+    assert lab.client.searches >= 1, u"the control: the search was asked"
+    assert report.shows[0].resolved.entry_id == 1927, report.shows[0].notes
+    assert not [r for r in report.results if r.outcome == pipeline.ERROR], report.results
+    assert [n for n in lab.downloads if u"S2 - " in n or u"Mushoku Tensei II" in n], (
+        u"the control: the remembered pick's files were tried", lab.downloads)
+
+
+# ---------------------------------------------------------------------------
+# ⭐ hato 1.5.3's review -- the look again doubts only a pick these videos refused
+# ---------------------------------------------------------------------------
+
+#: A later episode by a release no jimaku entry names (`_unnamed` holds for it).
+ERAI_22 = u"[Erai-raws] Mushoku Tensei - 22 [1080p][HEVC].mkv"
+
+
+def test_a_pick_an_earlier_run_moved_to_part_2_keeps_a_new_release_of_a_later_episode(
+        tmp_path):
+    u"""🚨 Review 1.5.3, measured on e9a8732: the settle had moved the show to *Part 2*
+    (3547), which names 15v2-21v2. A day later `[Erai-raws] … - 22` arrives, a release no
+    entry names: the look again searched, the search answered its old first pick -- season 2
+    (1927) -- and 22 was REFUSED after five season 2 and 3 files, the cache dropped. 1.5.2
+    placed it from 3547 with no search. ⭐ A remembered pick these videos never refused is
+    not doubted: 22 is placed from 3547, nothing asked but its list."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    lab.run()
+    key = resolution.cache_key(u"Mushoku Tensei")
+    assert lab.resolutions.get(key).entry_id == 3547, u"the control: the settle moved it"
+
+    _add_videos(lab, [ERAI_22])
+    plain = lab.engine
+
+    def engine(pairs, **kwargs):
+        (video, _subtitle), = list(pairs)
+        if os.path.basename(video) != ERAI_22:
+            return plain(pairs, **kwargs)
+        got = lab.downloads[-1]
+        # ⚠ The timing as it would be: only a season 1 file of episode 22 holds.
+        own = (not re.search(u"S2|II|S0[23]|III", got)
+               and re.search(u"( - 22 |\\[22\\])", got) is not None)
+        return port.stub_engine(**({"outcome": port.CONFIDENT} if own else
+                                   {"outcome": port.REFUSED,
+                                    "reason": u"the timing does not hold"}))(pairs, **kwargs)
+
+    lab.engine = engine
+    lab.client.entries[:] = []
+    lab.client.searches = 0
+    lab.downloads[:] = []
+    lab.now[0] += timedelta(days=1)
+    report = lab.run()
+
+    row, = [r for r in report.results if r.name == ERAI_22]
+    assert row.outcome == pipeline.CONFIDENT, (row.outcome, row.reason, lab.downloads)
+    assert (lab.client.searches, lab.client.entries) == (0, [3547]), (
+        lab.client.searches, lab.client.entries)
+    assert not [n for n in lab.downloads if re.search(u"S2|II|S0[23]|III", n)], lab.downloads
+    assert lab.resolutions.get(key).entry_id == 3547
+
+
+def test_a_remembered_tie_these_videos_never_refused_is_not_looked_up_again(tmp_path):
+    u"""⛔ The evidence guard alone: season 2 remembered, LOW CONFIDENCE, naming none of the
+    videos -- but no video here has refused one of its files. Nothing doubts it yet: no
+    search (the timing, and the older rules after it, decide as in 1.5.2)."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    _remembering(lab, refused=False)
+    lab.run(dry_run=False)
+    assert lab.client.searches == 0, lab.client.searches
+    assert lab.client.entries[:1] == [1927], lab.client.entries
+
+
+class _RateLimitedOn(TiedEntries):
+    u"""The tied recordings, with one entry's listing answered 429."""
+
+    def __init__(self, entry_id):
+        TiedEntries.__init__(self)
+        self.limited = entry_id
+
+    def files(self, entry_id):
+        if entry_id == self.limited:
+            self.metered += 1
+            raise client_module.RateLimited(u"jimaku answered 429")
+        return TiedEntries.files(self, entry_id)
+
+
+def test_a_stop_while_listing_the_new_pick_puts_the_remembered_pick_back(tmp_path):
+    u"""⛔ Review 1.5.3: the search had cached its answer when the new pick's listing hit a
+    stopper -- the run ended, and the cache kept the answer nobody had listed. Now the
+    remembered pick goes back before the stop, as on a listing that fails."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    season_3 = resolution.Resolved(12216, u"Mushoku Tensei III: Isekai Ittara Honki Dasu",
+                                   False, 0.85, True, u"jimaku", None)
+    key = _remembering(lab, season_3)
+    lab.client = _RateLimitedOn(1927)
+    report = lab.run()
+    assert report.stopped, u"the control: a 429 ends the run"
+    assert lab.client.searches == 1, u"the control: the search was asked"
+    assert lab.resolutions.get(key) == season_3, lab.resolutions.get(key)
+
+
+#: *Part 2*, as the settle remembers it: a runner-up, LOW CONFIDENCE.
+PART_2_REMEMBERED = resolution.Resolved(
+    3547, u"Mushoku Tensei: Isekai Ittara Honki Dasu Part 2", False, 0.85, True, u"jimaku", None)
+
+
+def test_a_refusal_from_another_entry_does_not_doubt_the_pick(tmp_path):
+    u"""⛔ The evidence is the PICK's own: these videos refused season 2's files before the
+    settle moved the show to *Part 2* -- that says nothing against *Part 2*. No search."""
+    lab = _own_file_lab(tmp_path, [ERAI_22])
+    _remembering(lab, PART_2_REMEMBERED, refused=False)
+    _refused_once(lab, 1927)
+    lab.run()
+    assert lab.client.searches == 0, (lab.client.searches, lab.client.entries)
+
+
+def test_a_search_that_finds_nothing_leaves_the_remembered_pick(tmp_path):
+    u"""⛔ A search that answers no entry at all (jimaku renamed the show) moves nothing: the
+    remembered pick runs, its cache row as it was."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    key = _remembering(lab)
+    lab.client.search = lambda query=None, *, anime=True, anilist_id=None: (
+        setattr(lab.client, "searches", lab.client.searches + 1) or [])
+    report = lab.run(dry_run=False)
+    assert lab.client.searches >= 1, u"the control: the search was asked"
+    assert report.shows[0].resolved.entry_id == 1927, report.shows[0].notes
+    assert not [r for r in report.results if r.outcome == pipeline.ERROR], report.results
+
+
+class _UnlistableOn(TiedEntries):
+    u"""The tied recordings, with one entry's listing answered 502."""
+
+    def __init__(self, entry_id):
+        TiedEntries.__init__(self)
+        self.broken = entry_id
+
+    def files(self, entry_id):
+        if entry_id == self.broken:
+            self.metered += 1
+            raise client_module.JimakuError(u"the listing answered 502")
+        return TiedEntries.files(self, entry_id)
+
+
+def test_a_new_pick_whose_list_fails_puts_the_remembered_pick_back(tmp_path):
+    u"""⛔ The search answered another entry, and its list could not be read: the remembered
+    pick, whose list this run holds, runs -- and the cache keeps it, not the unread answer."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    season_3 = resolution.Resolved(12216, u"Mushoku Tensei III: Isekai Ittara Honki Dasu",
+                                   False, 0.85, True, u"jimaku", None)
+    key = _remembering(lab, season_3)
+    lab.client = _UnlistableOn(1927)
+    # ⚠ Season 3's files hold here, so no refusal drops the row the assert below reads.
+    lab.engine = lambda pairs, **kwargs: port.stub_engine(outcome=port.CONFIDENT)(pairs, **kwargs)
+    report = lab.run()
+    assert lab.client.searches == 1, u"the control: the search was asked"
+    assert report.shows[0].resolved.entry_id == 12216, report.shows[0].notes
+    assert not [r for r in report.results if r.outcome == pipeline.ERROR], report.results
+    assert lab.resolutions.get(key) == season_3, lab.resolutions.get(key)
+
+
+def test_a_remembered_film_is_not_looked_up_again(tmp_path):
+    u"""⛔ A film: every file is a candidate already, and the settle never moves one -- a
+    search would buy nothing."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    _remembering(lab, SEASON_2_REMEMBERED._replace(movie=True))
+    lab.run()
+    assert lab.client.searches == 0, lab.client.searches
+
+
+def test_a_fresh_identification_is_not_looked_up_again(tmp_path):
+    u"""⛔ A pick this run's own search made has its runners-up already: with the history that
+    doubts season 2 and nothing remembered, the run searches once -- its identification."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    _refused_once(lab, 1927)
+    report = lab.run()
+    assert lab.client.searches == 1, lab.client.searches
+    assert report.shows[0].resolved.entry_id == 3547, report.shows[0].notes
+
+
+def test_a_download_error_is_no_evidence_against_the_pick(tmp_path):
+    u"""⛔ An ERROR row is a download or a write that failed -- nothing about which entry the
+    show is. A remembered pick with only those is not doubted."""
+    lab = _own_file_lab(tmp_path, MUSHOKU_SECOND_HALF)
+    _remembering(lab, refused=False)
+    _refused_once(lab, 1927, outcome=u"ERROR")
+    lab.run()
+    assert lab.client.searches == 0, lab.client.searches
+
+
+def test_a_look_again_that_comes_back_confident_asks_its_next_part_without_a_search(
+        tmp_path):
+    u"""⭐ Looked up again, `[Judas] … - S01E…` (season 1) is CONFIDENT on 1426, whose files
+    end at 11: the next part (*Part 2*) is found from the search this run just made -- one
+    search in all, not a second for the next part."""
+    lab = _own_episode_lab(tmp_path, JUDAS)
+    key = resolution.cache_key(u"Mushoku Tensei", 1)
+    lab.resolutions.put(key, SEASON_2_REMEMBERED)
+    _refused_once(lab, 1927)
+    report = lab.run()
+    show, = report.shows
+    assert show.resolved.entry_id == 1426 and not show.resolved.low_confidence, (
+        show.resolved, show.notes)
+    assert lab.client.searches == 1, lab.client.searches
+    assert 3547 in lab.client.entries, (u"the control: its next part was listed",
+                                        lab.client.entries)
+
+
+def test_a_look_again_keeps_the_pick_out_of_its_runners_up(tmp_path):
+    u"""⛔ As `_identify` does: the entry the search chose is no runner-up, or a second chance
+    would spend one of its `ALTERNATE_ENTRIES` on the pick itself."""
+    lab = _own_file_lab(tmp_path, [u"[Judas] Mushoku Tensei - 15.mkv"])
+    _remembering(lab)
+    report = lab.run()
+    assert lab.client.searches == 1, u"the control: looked up again"
+    show, = report.shows
+    assert show.resolved.entry_id not in [c.id for c in show.alternates], show.alternates

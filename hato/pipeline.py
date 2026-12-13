@@ -1041,6 +1041,7 @@ class _Run(object):
             show.api_calls += self.client.metered - before
         show.files_listed = len(files)
 
+        files = self._look_again(show, needing, files)
         files = self._settle_by_names(show, needing, files)
         alignment = self._align(show, files, [v for v, _r in show.videos])
         alignment, files = self._escalate(show, needing, alignment, files)
@@ -1142,6 +1143,10 @@ class _Run(object):
             # next run. ⚠ A show no tied entry names comes back to the same pick, cached
             # again, and is dropped again on the run after: that cost every second run,
             # each spent video waiting a day between (its soft negative).
+            # ⚠ HATO-LAPTOP: such a pick is looked up again BEFORE it downloads now
+            # (`_look_again`); this is what is left when that search could not be asked.
+            # A search that answers the same pick again leaves it cached (not `cached`
+            # here): the same files, spent, and the next refusal's rule drops it.
             self._forget(show, u"For %d video(s) here, every file entry %d (%s) offers had "
                                u"already been refused by timing in earlier runs, and the match "
                                u"was LOW CONFIDENCE, so its cached resolution was dropped -- "
@@ -2124,6 +2129,101 @@ class _Run(object):
             % (len(found), u", ".join(sorted(found)[:3])
                + (u", …" if len(found) > 3 else u"")))
 
+    def _look_again(self, show, needing, files):
+        u"""⭐ A REMEMBERED TIE IS LOOKED UP AGAIN BEFORE IT DOWNLOADS. -> the pick's files
+
+        🚨 HATO-LAPTOP, Sonic's laptop 2026-12-12, its first run on 1.5.2: *Mushoku Tensei*
+        15v2-21v2 still downloaded season 2's files -- 15v2 from 37 tried to 42, best 40 % --
+        and then waited a day more. The laptop remembered season 2 (1927) for the seasonless
+        SubsPlease names, LOW CONFIDENCE, from a 1.5.0 search. A cache hit carries no
+        runners-up (`resolution.identify`), so `_settle_by_names` returned at its first
+        guard; and 1.5.2's spent rule (`_show`'s last branch) waits for a run that
+        downloads nothing, which never came: 1927's fit ties several offsets (*"offsets -21
+        to -13 fit equally"*), and each run found one nobody had tried -- its episode 00
+        files for 15v2 that day. Five refusals a video, the older rule dropped the pick, and
+        the day-long wait it wrote kept the next identification away.
+        ⭐ So a remembered pick the settle could move past is identified again FIRST: one
+        search gives the runners-up back, and the settle (next) moves to the entry that
+        names the videos -- *Part 2*, 3547 -- in the same run, before any download.
+
+        ⚠ The guards, the settle's own (each what keeps it cheap): a REMEMBERED pick only (a
+        fresh one has its runners-up); LOW CONFIDENCE only (a confident one identifies to
+        the same answer); never a film; only when the settle could move (`_unnamed`: a
+        video with a provider, and the pick names none of them); never a dry run, which
+        leaves the cache as it is; jimaku only (a Chinese run caches nothing); and only
+        once one of these videos has REFUSED a file of the pick in an earlier run
+        (`_refused_from`; review 1.5.3) -- a pick an earlier run MOVED to a runner-up that
+        names its videos is remembered LOW CONFIDENCE too, and a search would answer the
+        first pick it was moved away from. Cost: one search, then the settle's at most
+        `TIED_ENTRIES` listings, on a run that has a doubted video to fetch -- a refused
+        video waits a day between (its soft negative), so at most once a day a show.
+        ⛔ Never a new way to fail: a search jimaku cannot answer, or a new pick whose list
+        cannot be read, leaves the remembered pick to run as before (and the spent rule
+        below still applies to it). A stopper (a 401, the network gone, a 429 past its
+        wait) ends the run here as at any metered call, the remembered pick put back."""
+        resolved = show.resolved
+        if (not show.cached or resolved is None or resolved.movie
+                or not resolved.low_confidence or self.s.dry_run or self.where != u"jimaku"
+                or _unnamed(needing, files) is None
+                or not self._refused_from(resolved.entry_id, needing)):
+            return files
+        before = self.client.metered
+        try:
+            try:
+                ident = identify(show.title, season=show.season, year=show.year,
+                                 client=self.client, cache=_Unremembered(self.resolutions),
+                                 kitsu=self.kitsu)
+            except _STOPPERS as exc:
+                raise _Stop(str(exc))
+            except _SHOW_FAILURES:
+                return files
+            if ident.resolved is None:
+                return files
+            fresh = files
+            if ident.resolved.entry_id != resolved.entry_id:
+                try:
+                    fresh = self._entry_files(ident.resolved.entry_id)
+                except _Stop:
+                    # ⚠ `_entry_files` has made a stopper `_Stop` already (review 1.5.3).
+                    self.resolutions.put(cache_key(show.title, show.season, show.year),
+                                         resolved)
+                    raise
+                except (_client.EntryNotFound,) + _SHOW_FAILURES:
+                    # ⚠ The search's answer is in the cache now; the remembered pick, whose
+                    # list this run holds, is put back with it -- and before a stop (review
+                    # 1.5.3), so the run's end leaves the cache as it found it.
+                    self.resolutions.put(cache_key(show.title, show.season, show.year),
+                                         resolved)
+                    return files
+        finally:
+            show.api_calls += self.client.metered - before
+        show.resolved = ident.resolved
+        show.reason = ident.reason
+        show.cached = False
+        show.alternates = [c for c in ident.candidates
+                           if c.accepted and type(c.id) is int
+                           and c.id != ident.resolved.entry_id]
+        show.files_listed = len(fresh)
+        return fresh
+
+    def _refused_from(self, entry_id, needing):
+        u"""Has one of these videos refused a file of this entry in an earlier run? -> bool
+
+        🚨 Review 1.5.3: `_look_again`'s EVIDENCE. Without it a pick an earlier run had MOVED
+        -- the settle, `_escalate` and `_retry_on_another_entry` all remember a LOW
+        CONFIDENCE runner-up -- was searched again the day a new release of a later episode
+        arrived (`[Erai-raws] … - 22`, named by no entry): the search answered its old first
+        pick, season 2 (1927), five of its files were downloaded and refused, and the cache
+        was dropped -- where 1.5.2 placed 22 from *Part 2* with no search. ⭐ A remembered
+        pick is doubted only once these very videos have refused it: the laptop's 15v2 had
+        refused 37 of 1927's files. ⛔ Reads only: one state-DB question per video, its
+        hash memoised (`_hash`), no request."""
+        for video, _root in needing:
+            rows = self.db.candidates(self._hash(str(video.path)), self.lang)
+            if any(r.jimaku_entry == entry_id and r.outcome == REFUSED for r in rows):
+                return True
+        return False
+
     # -- the candidate loop -------------------------------------------------
 
     def _settle_by_names(self, show, needing, files):
@@ -2147,7 +2247,8 @@ class _Run(object):
         06 §2's ordinary partial entry); never a film; a pick that already names one of
         these videos costs nothing; only entries tied with the pick (`CLOSE`), at most
         `TIED_ENTRIES`, each one metered `files` call -- kept by `_entry_files` for this
-        run's escalations, and once per show (a cache hit carries no runners-up).
+        run's escalations, and once per show (a cache hit carries no runners-up -- unless
+        `_look_again` asked the search again, just before).
         """
         resolved = show.resolved
         if (resolved is None or resolved.movie or not resolved.low_confidence
@@ -2930,6 +3031,21 @@ def _names_the_episode(info, video):
 
 def _fmt_number(number):
     return u"%d" % number if float(number).is_integer() else u"%s" % number
+
+
+class _Unremembered(object):
+    u"""⭐ HATO-LAPTOP -- the resolution cache as `identify` sees it when the remembered pick
+    is being looked up again (`_Run._look_again`): it remembers nothing, and keeps what the
+    search answers, as any fresh identification does."""
+
+    def __init__(self, cache):
+        self._cache = cache
+
+    def get(self, key):
+        return None
+
+    def put(self, key, resolved):
+        self._cache.put(key, resolved)
 
 
 def _unnamed(needing, files):
