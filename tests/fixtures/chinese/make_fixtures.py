@@ -185,6 +185,31 @@ def main(out=HERE, cues=1):
         write("opensubtitles__file_%d" % file_id, link, 200,
               srt(u"第%d集：我是后藤一里。" % ep if file_id != 9100001 else u"第1集：我是後藤一里。"),
               headers={"content-type": "application/x-subrip"})
+    # -- OpenSubtitles for the FIRST title too: asked beside assrt.net, it holds episode 5,
+    # which assrt.net has not -- and episode 1, which assrt.net also has. ⚠ Not episode 4:
+    # `connect_e2e`'s test_20 needs 4 to stay NOT_FOUND
+    frieren_items = [
+        item(8100011, "zh-cn", 9100011, u"Sousou.no.Frieren.S01E05.1080p.WEB-DL", 5),
+        item(8100012, "zh-cn", 9100012, u"Sousou.no.Frieren.S01E01.1080p.WEB-DL", 1),
+    ]
+    for it in frieren_items:
+        it["attributes"]["feature_details"]["parent_title"] = u"Frieren: Beyond Journey's End"
+    write("opensubtitles__search_frieren",
+          "%s/subtitles?languages=zh-cn,zh-tw&query=sousou+no+frieren" % OS_API, 200, {
+              "total_pages": 1, "total_count": 2, "per_page": 50, "page": 1,
+              "data": frieren_items})
+    for file_id, ep in ((9100011, 5), (9100012, 1)):
+        link = ("https://www.opensubtitles.com/download/5353806EFDC06C882EE02BB61B86%d/subfile/"
+                "frieren-%d.srt" % (file_id, ep))
+        write("opensubtitles__download_%d" % file_id, OS_API + "/download", 200, {
+            "link": link, "file_name": u"frieren-%d.srt" % ep, "requests": 1, "remaining": 4,
+            "message": u"Your quota will be renewed in 01 hours and 24 minutes "
+                       u"(2026-11-11 23:59:59 UTC) ts=1794177337 ",
+            "reset_time": u"01 hours and 24 minutes",
+            "reset_time_utc": u"2026-11-11T23:59:59.000Z"},
+            method="POST", post={"file_id": file_id, "sub_format": "srt"})
+        write("opensubtitles__file_%d" % file_id, link, 200,
+              srt(u"第%d集：芙莉莲，我们走吧。" % ep), headers={"content-type": "application/x-subrip"})
     # -- the two REAL refusals ------------------------------------------------------------
     write("assrt__invalid_token", search_url(u"Yuru Camp"), 400,
           b'{"errmsg":"invalid token","status":20001}',

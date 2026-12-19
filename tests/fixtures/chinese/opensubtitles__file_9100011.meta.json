@@ -1,0 +1,14 @@
+{
+ "body_kept": true,
+ "bytes": 73,
+ "captured_at": "2026-11-11T21:00:00+00:00",
+ "method": "GET",
+ "note": "",
+ "provenance": "SHAPED from the service's documented/recorded answer (see make_fixtures.py) -- no real key was available; re-capture with one.",
+ "response_headers": {
+  "content-type": "application/x-subrip"
+ },
+ "sha256": "07624d9693b6f57571b0baec4c3776f407c42ea9355b4ee019eda08518755260",
+ "status": 200,
+ "url": "https://www.opensubtitles.com/download/5353806EFDC06C882EE02BB61B869100011/subfile/frieren-5.srt"
+}

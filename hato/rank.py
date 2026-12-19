@@ -54,6 +54,7 @@ THE KEY, each part compared only when every part above it is equal:
 import functools
 
 from hato import config, formats, tokens
+from hato.credentials import OPENSUBTITLES
 from hato.episodes import QUALITIES
 
 #: The order with `.ass` preferred -- 1.0.2's, and `rank()`'s default.
@@ -74,8 +75,8 @@ LANGUAGE_ORDER_ZH = ("simplified", "traditional", "chinese", "unknown", "multi")
 #: and the last one raises `IndexError`. Measured 2026-09-17 when `known` was
 #: inserted: four checks went red reading *".ass is tried before .ass"* and
 #: *"version 1 is tried before version 1"*. `rank()` now asserts the two agree.
-_KEY_PARTS = ("known", "format", "favourite", "language", "fit", "coverage", "agreement", "version",
-              "size", "seen", "name")
+_KEY_PARTS = ("known", "format", "favourite", "source", "language", "fit", "coverage", "agreement",
+              "version", "size", "seen", "name")
 
 _LANGUAGE_WORDS = {"single-ja": u"Japanese-only", "unknown": u"untagged",
                    "multi": u"Japanese + another", "non-ja": u"not Japanese"}
@@ -210,6 +211,10 @@ def rank(candidates, *, allow_ai=False, seen_groups=frozenset(),
                _format_rank(fmt, order),
                # ⭐ 16k -- a favourite group's file, after the format, before the language
                places.get(_group_key(name), len(places)),
+               # ⭐ LAYER 20 -- a Chinese run lists assrt.net's AND OpenSubtitles' files: for
+               # the same video assrt.net's is tried first, as it always was -- every
+               # OpenSubtitles try spends one of its five downloads a day. 0 on jimaku.
+               1 if cand.file.get("source") == OPENSUBTITLES else 0,
                _language_rank(language, languages),
                QUALITIES.index(cand.quality),
                # ⚠ Coverage says how clean a PARTIAL fit is. ⛔ NOT for a `range`
@@ -292,6 +297,9 @@ def _why(upper, lower, prefer=formats.DEFAULT_PREFERENCE, favourites=0, chinese=
             return u"[%s] is a favourite group, tried first." % mine
         return u"[%s] comes before [%s] in your favourite groups." % (
             mine, untimed.provider_shown(lc.file["name"]))
+    if what == "source":
+        return (u"assrt.net's file is tried before OpenSubtitles' -- OpenSubtitles allows "
+                u"five downloads a day.")
     if what == "language":
         return u"%s is tried before %s, within .%s." % (words[ulang], words[llang], ufmt)
     if what == "fit":

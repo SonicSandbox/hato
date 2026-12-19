@@ -1,0 +1,18 @@
+{
+ "body": {
+  "file_id": 9100011,
+  "sub_format": "srt"
+ },
+ "body_kept": true,
+ "bytes": 365,
+ "captured_at": "2026-11-11T21:00:00+00:00",
+ "method": "POST",
+ "note": "",
+ "provenance": "SHAPED from the service's documented/recorded answer (see make_fixtures.py) -- no real key was available; re-capture with one.",
+ "response_headers": {
+  "content-type": "application/json; charset=utf-8"
+ },
+ "sha256": "c84295b0ebd66f00e5924825277608849b41c0a3ee501d79e8697e8541e96e3a",
+ "status": 200,
+ "url": "https://api.opensubtitles.com/api/v1/download"
+}

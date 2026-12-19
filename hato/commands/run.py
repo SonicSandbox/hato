@@ -207,8 +207,9 @@ def build_world(args, lang=u"ja"):
     u"""-> World. Raises `credentials.KeyMissing` / `paths.PathError` by name.
 
     ⭐ LAYER 20 -- a CHINESE run (`config.is_chinese`) gets the Chinese client: assrt.net
-    first, OpenSubtitles when it has nothing, on the learner's own keys. ⛔ It reads no
-    jimaku key and builds no Kitsu client, and a Japanese run builds none of it."""
+    and OpenSubtitles, on the learner's own keys, with Kitsu's other names for a title
+    that finds nothing (the client's own; the world's `kitsu` stays None). ⛔ It reads no
+    jimaku key, and a Japanese run builds none of it."""
     fixtures = Path(args.fixtures).expanduser() if args.fixtures else None
     session = RecordedSession(fixtures) if fixtures is not None else None
     if config_module.is_chinese(lang):
@@ -218,9 +219,9 @@ def build_world(args, lang=u"ja"):
                 assrt=credentials.Key(STAND_IN_KEY, u"--fixtures", credentials.ASSRT),
                 opensubtitles=credentials.Key(STAND_IN_KEY, u"--fixtures",
                                               credentials.OPENSUBTITLES),
-                session=session)
+                session=session, kitsu=KitsuClient(session))
         else:
-            client = chinese.build()
+            client = chinese.build(kitsu=KitsuClient(session))
         return World(client=client, db=StateDB(), resolutions=ResolutionCache(),
                      kitsu=None, cache=Cache())
     if fixtures is not None:

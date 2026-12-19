@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 u"""
-⭐ LAYER 20 -- Chinese subtitles: assrt.net first, OpenSubtitles when it has nothing, on the
+⭐ LAYER 20 -- Chinese subtitles: assrt.net and OpenSubtitles, assrt.net's tried first, on the
 learner's own keys, and ONLY for a Chinese run (`hato/chinese.py`, RUNBOOK §LAYER 20).
 
 ⛔ ZERO NETWORK. The client is answered from `tests/fixtures/chinese/` through the real
@@ -125,15 +125,15 @@ def test_two_titles_never_share_an_entry_id_even_when_their_hashes_clash():
 def test_assrt_lists_every_member_of_a_pack_and_the_single_file_with_a_format():
     c, session = client()
     files = entry_files(c, u"Sousou no Frieren")
+    files = [f for f in files if f["source"] == u"assrt"]
     names = [f["name"] for f in files]
     assert names == [u"[Nekomoe kissaten] Sousou no Frieren - 01 [WebRip 1080p].cht.ass",
                      u"[Nekomoe kissaten] Sousou no Frieren - 01 [WebRip 1080p].chs.ass",
                      u"[Nekomoe kissaten] Sousou no Frieren - 02 [WebRip 1080p].cht.ass",
                      u"[Nekomoe kissaten] Sousou no Frieren - 02 [WebRip 1080p].chs.ass",
                      u"Sousou.no.Frieren.S01E03.1080p.WEB-DL.srt"]
-    assert {f["source"] for f in files} == {u"assrt"}
     assert all(f["size"] is None for f in files), u"assrt.net's `52KB` is not a byte count"
-    assert c.metered == 1, u"one page of 5 uploads is one search"
+    assert c.metered == 2, u"one page of 5 uploads is one search, and OpenSubtitles' one"
     said = u" ".join(c.notes)
     assert u"1 upload not in Chinese" in said and u"1 upload marked machine-translated" in said
     assert u"2 files in a format tsubasa cannot time" in said, u"the font and the VobSub"
@@ -183,7 +183,7 @@ def test_a_single_file_whose_real_name_has_another_extension_is_refused(monkeypa
         _Resp(200, {"status": 0, "sub": {"subs": [
             {"id": 700009, "filename": "Show.S01E01.rar",
              "url": "http://file0.assrt.net/download/700009/x.rar"}]}}),
-    ], monkeypatch)
+    ], monkeypatch, assrt=key(chinese.ASSRT))
     (f,) = entry_files(c, u"Some Show")
     assert f["name"] == u"Show.S01E01.srt"
     with pytest.raises(DownloadError, match=u"not the .srt its listing said"):
@@ -200,7 +200,7 @@ def test_a_download_link_off_the_service_an_archive_or_a_page_is_never_kept(monk
                 {"id": 700010, "videoname": "Show.S01E01", "subtype": "SRT"}]}}),
             _Resp(200, {"status": 0, "sub": {"subs": [
                 {"id": 700010, "filename": "Show.S01E01.srt", "url": link}]}}),
-            _Resp(200, body)], monkeypatch)
+            _Resp(200, body)], monkeypatch, assrt=key(chinese.ASSRT))
         (f,) = entry_files(c, u"Some Show")
         with pytest.raises(DownloadError, match=why):
             c.download(f)
@@ -214,7 +214,7 @@ def test_a_title_too_short_for_assrt_goes_straight_to_opensubtitles(monkeypatch)
 
 
 # ===========================================================================
-# 3. OpenSubtitles: only when assrt.net had nothing
+# 3. OpenSubtitles: its own files, asked beside assrt.net
 # ===========================================================================
 
 def test_opensubtitles_answers_when_assrt_has_nothing_with_named_files():
@@ -490,7 +490,7 @@ class ZhLab(e2e.Lab):
 
         def build_world(args, lang=u"ja"):
             assert config.is_chinese(lang), u"a Japanese run must never reach this world"
-            lab.client, _s = client(stems)
+            lab.client, lab.session = client(stems)
             lab.db = e2e.state.StateDB(lab.root / "state.db", now=lambda: e2e.NOW)
             return run_cmd.World(client=lab.client, db=lab.db,
                                  resolutions=resolution.ResolutionCache(lab.root / "res.db"),
@@ -523,6 +523,23 @@ def test_a_chinese_run_finds_assrts_files_times_them_and_names_them_zh(tmp_path,
     assert four["outcome"] == u"NOT_FOUND"
     assert u"jimaku" not in four["reason"], four["reason"]
     assert four["retry_after"], u"asked again later, like any NOT_FOUND"
+
+
+def test_opensubtitles_asked_beside_assrt_fills_the_episode_assrt_lacks(
+        tmp_path, monkeypatch, capsys):
+    names = [u"[SubsPlease] Sousou no Frieren - %02d (1080p).mkv" % n for n in (1, 5)]
+    lab = ZhLab(tmp_path, names=names, folder=u"Frieren").install(monkeypatch)
+    lab.config.write_text(u"format_fallback = true\n", encoding="utf-8")
+    code, rows = lab.json_rows(capsys)
+    one, five = (rows[n] for n in names)
+    assert one["outcome"] == five["outcome"] == u"CONFIDENT", rows
+    assert lab.client.provider_of(one["jimaku_filename"]) == u"assrt", \
+        u"OpenSubtitles also has episode 1: assrt.net's is tried first"
+    assert lab.client.provider_of(five["jimaku_filename"]) == u"opensubtitles", \
+        u"assrt.net has no episode 5; OpenSubtitles, asked beside it, has"
+    assert five["output_path"].endswith(u".zh.srt")
+    posts = [c for c in lab.session.calls if c["method"] == "POST"]
+    assert len(posts) == 1, u"one OpenSubtitles download, episode 5's -- never episode 1's"
 
 
 def test_with_the_format_fallback_off_the_srt_waits_and_the_words_name_the_sources(
@@ -862,3 +879,190 @@ def test_7_9_the_human_show_is_unchanged_and_jimakus_json_too(tmp_path, monkeypa
     assert cli.main(["key", "--show", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {
         u"found": True, u"hint": u"…9876", u"source": u"HATO_JIMAKU_KEY"}
+
+
+# ===========================================================================
+# better results: both sources, the season on assrt.net, Kitsu's other names
+# ===========================================================================
+
+def test_for_one_video_assrts_file_is_tried_before_opensubtitles_whatever_its_language():
+    u"""⭐ Both sources are listed now: OpenSubtitles' simplified .srt must not be tried before
+    assrt.net's traditional one -- each OpenSubtitles try spends one of five downloads a day."""
+    a, o = _cands(u"Show - 05.cht.srt", u"Show.S01E05.zh-cn.srt")
+    a.file["source"], o.file["source"] = u"assrt", u"opensubtitles"
+    got = rank.rank([o, a], lang=u"zh", fallback=True)
+    assert [r.candidate.file["name"] for r in got.ordered] == [
+        u"Show - 05.cht.srt", u"Show.S01E05.zh-cn.srt"]
+    assert any(u"five downloads a day" in r for r in got.ordered[0].reasons)
+
+
+def test_opensubtitles_is_asked_even_when_assrt_listed_files(monkeypatch):
+    c, session, _w = fake([
+        _Resp(200, {"status": 0, "sub": {"subs": [
+            {"id": 700020, "videoname": "Show.S01E01", "subtype": "Subrip(srt)",
+             "lang": {"langlist": {"langchs": True}, "desc": u"简"}}]}}),
+        _Resp(200, {"total_pages": 1, "data": [{"attributes": {
+            "language": "zh-cn", "files": [{"file_id": 9100020, "file_name": "Show.S01E02"}],
+            "feature_details": {"season_number": 1, "episode_number": 2}}}]}),
+    ], monkeypatch)
+    files = entry_files(c, u"Some Show")
+    assert [(f["source"], f["name"]) for f in files] == [
+        (u"assrt", u"Show.S01E01.srt"), (u"opensubtitles", u"Show.S01E02.zh-cn.srt")]
+    assert c.metered == 2
+    assert chinese.CREDIT in c.notes
+
+
+def test_a_failing_opensubtitles_never_hides_assrts_files(monkeypatch):
+    c, _s, _w = fake([
+        _Resp(200, {"status": 0, "sub": {"subs": [
+            {"id": 700021, "videoname": "Show.S01E01", "subtype": "Subrip(srt)"}]}}),
+        _Resp(500, b"oops"),
+    ], monkeypatch)
+    (f,) = entry_files(c, u"Some Show")
+    assert f["source"] == u"assrt"
+    assert any(u"assrt.net's files are tried alone" in n for n in c.notes), c.notes
+
+
+def _assrt_page(*subs):
+    return _Resp(200, {"status": 0, "sub": {"subs": list(subs)}})
+
+
+def _assrt_sub(sub_id, videoname, native=u""):
+    return {"id": sub_id, "videoname": videoname, "native_name": native, "subtype": "ASS",
+            "lang": {"langlist": {"langchs": True}, "desc": u"简"}}
+
+
+def test_a_later_season_is_searched_by_name_first_on_assrt(monkeypatch):
+    c, session, _w = fake([
+        _assrt_page(_assrt_sub(700030, u"Show S02E03"), _assrt_sub(700031, u"Show S01E03")),
+    ], monkeypatch, assrt=key(chinese.ASSRT))
+    (entry,) = c.search(u"Some Show", season=2)
+    assert [f["name"] for f in c.files(entry["id"])] == [u"Show S02E03.ass", u"Show S01E03.ass"]
+    assert session.calls[0][2]["params"][0] == ("q", u"Some Show S02")
+    assert len(session.calls) == 1, u"the season's own search named it: no second search"
+
+
+def test_a_later_season_whose_search_names_no_such_season_falls_back_to_the_title(monkeypatch):
+    u"""⛔ And nothing is left out for naming another season: a cour numbered on
+    (`S01E13` for a `Season 02` folder) is the right file -- the timing decides."""
+    c, session, _w = fake([
+        _assrt_page(_assrt_sub(700040, u"Show S01E03")),
+        _assrt_page(_assrt_sub(700041, u"Show S01E13", u"某剧 第一季"),
+                    _assrt_sub(700042, u"Show - 04")),
+    ], monkeypatch, assrt=key(chinese.ASSRT))
+    (entry,) = c.search(u"Some Show", season=2)
+    assert [f["name"] for f in c.files(entry["id"])] == [u"Show S01E13.ass", u"Show - 04.ass"]
+    assert [call[2]["params"][0] for call in session.calls] == [
+        ("q", u"Some Show S02"), ("q", u"Some Show")]
+
+
+def test_season_one_and_an_unknown_season_search_the_title_alone(monkeypatch):
+    for season in (None, 1):
+        c, session, _w = fake([_assrt_page(_assrt_sub(700050, u"Show S02E01"))], monkeypatch,
+                              assrt=key(chinese.ASSRT))
+        (entry,) = c.search(u"Some Show", season=season)
+        assert len(c.files(entry["id"])) == 1
+        assert [call[2]["params"][0] for call in session.calls] == [("q", u"Some Show")]
+
+
+def test_opensubtitles_unreachable_is_off_for_the_run_and_never_stops_assrt(monkeypatch):
+    down = requests.exceptions.ConnectionError("no route")
+    c, session, waits = fake(
+        [_assrt_page(_assrt_sub(700080, u"Show - 01"))] + [down] * chinese.UNREACHABLE_STOP
+        + [_assrt_page(_assrt_sub(700081, u"Other - 01"))], monkeypatch)
+    (f,) = entry_files(c, u"Some Show")
+    assert f["source"] == u"assrt"
+    assert any(u"only assrt.net is asked" in n for n in c.notes), c.notes
+    (g,) = entry_files(c, u"Other Show")
+    assert g["name"] == u"Other - 01.ass", u"the next title still asks assrt.net, and only it"
+    assert not session.answers
+
+
+@pytest.mark.parametrize("text,seasons", [
+    (u"Show.S02E05.1080p", {2}), (u"Show S03", {3}), (u"Show Season 2", {2}),
+    (u"Show 2nd Season - 05", {2}), (u"某剧 第二季", {2}), (u"某剧 第12季", {12}),
+    (u"某剧 第十二季", {12}), (u"某剧 第二十季", {20}), (u"Show - 05", set()),
+    (u"Shows - 05", set()), (u"Show S01-S02", {1, 2}), (u"Show.2160p.x265", set()),
+])
+def test_the_seasons_a_name_states(text, seasons):
+    assert chinese._seasons_said(text) == seasons
+
+
+class _Kitsu(object):
+    def __init__(self, hits=None, error=None):
+        self.hits, self.error, self.asked = hits or [], error, []
+
+    def search(self, text):
+        self.asked.append(text)
+        if self.error is not None:
+            raise self.error
+        return self.hits
+
+
+def _hit(canonical, **titles):
+    return {"attributes": {"canonicalTitle": canonical, "titles": titles}}
+
+
+FRIEREN_HIT = _hit(u"Sousou no Frieren", en=u"Frieren: Beyond Journey's End",
+                   en_jp=u"Sousou no Frieren", ja_jp=u"葬送のフリーレン")
+#: Kitsu's own answer, measured 2026-12-19 (its titles, trimmed): it has a `zh_cn`
+FRIEREN_HIT_ZH = _hit(u"Sousou no Frieren", en=u"Frieren: Beyond Journey’s End",
+                      en_jp=u"Sousou no Frieren", ja_jp=u"葬送のフリーレン", ko_kr=u"장송의 프리렌",
+                      zh_cn=u"葬送的芙莉蓮")
+
+
+def test_kitsus_other_names_are_searched_when_the_title_finds_nothing(monkeypatch):
+    found = _assrt_page(_assrt_sub(700060, u"Frieren.Beyond.Journeys.End.S01E01"))
+    c, session, _w = fake([_assrt_page(), found], monkeypatch, assrt=key(chinese.ASSRT))
+    c._kitsu = kitsu = _Kitsu([_hit(u"Another Show", en=u"Nope"), FRIEREN_HIT])
+    (f,) = entry_files(c, u"Sousou no Frieren")
+    assert f["name"] == u"Frieren.Beyond.Journeys.End.S01E01.ass"
+    assert kitsu.asked == [u"Sousou no Frieren"]
+    assert [call[2]["params"][0] for call in session.calls] == [
+        ("q", u"Sousou no Frieren"), ("q", u"Frieren: Beyond Journey's End")]
+    assert any(u"Kitsu's other name" in n for n in c.notes), c.notes
+
+
+def test_kitsus_chinese_name_is_searched_first_and_even_when_opensubtitles_listed(monkeypatch):
+    u"""⭐ assrt.net found nothing under the romaji: OpenSubtitles matching it is no reason to
+    stop, and OpenSubtitles is not asked again (its files would be tried twice)."""
+    c, session, _w = fake([
+        _assrt_page(),
+        _Resp(200, {"total_pages": 1, "data": [{"attributes": {
+            "language": "zh-cn", "files": [{"file_id": 9100090, "file_name": "Frieren.S01E02"}],
+            "feature_details": {"season_number": 1, "episode_number": 2}}}]}),
+        _assrt_page(_assrt_sub(700090, u"葬送的芙莉莲 01")),
+    ], monkeypatch)
+    c._kitsu = _Kitsu([FRIEREN_HIT_ZH])
+    files = entry_files(c, u"Sousou no Frieren")
+    assert sorted(f["source"] for f in files) == [u"assrt", u"opensubtitles"]
+    assert session.calls[2][2]["params"][0] == ("q", u"葬送的芙莉蓮")
+    assert len(session.calls) == 3
+
+
+def test_kitsu_is_never_asked_when_the_title_itself_finds_files(monkeypatch):
+    c, _s, _w = fake([_assrt_page(_assrt_sub(700070, u"Show - 01"))], monkeypatch,
+                     assrt=key(chinese.ASSRT))
+    c._kitsu = kitsu = _Kitsu([FRIEREN_HIT])
+    assert len(entry_files(c, u"Some Show")) == 1
+    assert kitsu.asked == []
+
+
+def test_a_kitsu_hit_whose_names_are_not_the_title_gives_no_other_names(monkeypatch):
+    c, session, _w = fake([_assrt_page()], monkeypatch, assrt=key(chinese.ASSRT))
+    c._kitsu = _Kitsu([_hit(u"Sousou no Frieren 2nd Season", en=u"Frieren Season 2")])
+    assert entry_files(c, u"Sousou no Frieren") == []
+    assert len(session.calls) == 1, u"a near match's names are another show's"
+
+
+def test_other_names_are_at_most_two_and_kitsu_failing_is_never_the_shows_failure(monkeypatch):
+    from hato.kitsu import KitsuError
+    c, session, _w = fake([_assrt_page()] * 3, monkeypatch, assrt=key(chinese.ASSRT))
+    c._kitsu = _Kitsu([FRIEREN_HIT])
+    assert entry_files(c, u"Sousou no Frieren") == []
+    assert [call[2]["params"][0][1] for call in session.calls] == [
+        u"Sousou no Frieren", u"Frieren: Beyond Journey's End", u"葬送のフリーレン"]
+    c2, _s2, _w2 = fake([_assrt_page()], monkeypatch, assrt=key(chinese.ASSRT))
+    c2._kitsu = _Kitsu(error=KitsuError("down"))
+    assert entry_files(c2, u"Sousou no Frieren") == []
+    assert any(u"Kitsu could not give other names" in n for n in c2.notes), c2.notes

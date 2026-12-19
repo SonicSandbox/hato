@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
 u"""
-⭐ LAYER 20 -- CHINESE SUBTITLES: assrt.net (射手网(伪)) first, OpenSubtitles when assrt.net
-has nothing. Every request a Chinese run makes goes through here; a Japanese run never
-builds this client (`commands/run.py` asks `config.is_chinese` first).
+⭐ LAYER 20 -- CHINESE SUBTITLES: assrt.net (射手网(伪)) and OpenSubtitles, both asked, with
+assrt.net's file tried first for each video (`rank`'s `source`). Every request a Chinese run
+makes goes through here; a Japanese run never builds this client (`commands/run.py` asks
+`config.is_chinese` first).
 
     client = ChineseClient(assrt=Key or None, opensubtitles=Key or None)
     client.search(u"Frieren")     -> [the title itself, as one entry]     no request
-    client.files(entry_id)        -> [file dict]   assrt.net: 1-3 metered searches;
-                                                   OpenSubtitles, only when assrt.net
-                                                   gave nothing: 1-3 more
+    client.files(entry_id)        -> [file dict]   assrt.net: 1-3 metered searches (a
+                                                   later season: up to 3 more, by name
+                                                   first); OpenSubtitles: 1-3 more.
+                                                   assrt.net listing none: the same again
+                                                   for each of Kitsu's other names (at most
+                                                   2, one unmetered Kitsu search)
     client.download(file)         -> bytes         assrt.net: 1 metered detail + the file
                                                    OpenSubtitles: 1 metered POST + the file
     client.metered · client.unmetered · client.notes · client.provider_of(name)
@@ -31,6 +35,18 @@ differs is said here once:
   (`zh-cn` / `zh-tw`, the service's own language code, so ranking can put simplified
   first) and asks the download for `sub_format=srt`, the format that name promises. A
   name with no episode number gets the service's own `SxxEyy` added.
+- ⭐ BETTER RESULTS (2026-12-19), each unmeasured -- no key was at hand -- and pinned on
+  synthetic answers in `test_chinese.py`:
+  · BOTH SOURCES. OpenSubtitles was asked only when assrt.net listed NOTHING, so a title
+    assrt.net held one season or a few episodes of never reached it. Its searches spend none
+    of the five downloads a day; ranking tries assrt.net's file first for a video.
+  · THE SEASON ON assrt.net, which has no season parameter: `<title> S02` is searched first
+    for a later season, and the title alone when no file that lists names the season.
+  · OTHER NAMES. A folder's title is often romaji; assrt.net files uploads under the Chinese
+    or English one. When assrt.net lists nothing, Kitsu's names for the hit whose own name
+    IS the title are searched (Chinese first -- Kitsu has `zh_cn` for many -- at most two).
+  · OpenSubtitles unreachable or saturated, with assrt.net usable, is off for the run (a
+    note), never the run's stop.
 - ⛔ ONLY CHINESE. assrt.net uploads whose language list names Chinese (简 · 繁 · 双语) or
   names none; OpenSubtitles `zh-cn` and `zh-tw` only. Machine-translated uploads are left
   out, and said.
@@ -118,6 +134,15 @@ _NO_ANSWER = (requests.exceptions.ConnectionError, requests.exceptions.Timeout,
               requests.exceptions.ChunkedEncodingError)
 _ARCHIVE_MAGIC = (b"PK\x03\x04", b"Rar!\x1a\x07", b"7z\xbc\xaf\x27\x1c")
 _SXXEYY = re.compile(r"s\d{1,2}\s*e\d{1,4}", re.I)
+#: Other names for a title searched when its own finds nothing: Kitsu's, at most this many.
+MAX_OTHER_TITLES = 2
+#: Kitsu hits read for one whose own name is the title.
+KITSU_HITS_READ = 5
+#: A season a name states: `S02E05` · `S02` · `Season 2` · `第2季` · `第二季` · `2nd Season`.
+_SEASON_SAID = re.compile(
+    u"(?<![a-z0-9])s(\\d{1,2})(?=e\\d|[^a-z0-9]|$)|season[ ._-]*(\\d{1,2})(?!\\d)"
+    u"|(\\d{1,2})(?:st|nd|rd|th)[ ._-]*season|第([0-9一二三四五六七八九十]{1,3})季", re.I)
+_CHINESE_DIGITS = u"一二三四五六七八九"
 
 
 class SourceError(JimakuError):
@@ -179,6 +204,30 @@ def _subtype_ext(subtype):
     return word if word in TEXT_FORMATS else None
 
 
+def _chinese_number(text):
+    u"""`2` · `二` · `十二` · `二十` -> int, or None."""
+    if text.isdigit():
+        return int(text)
+    if u"十" in text:
+        tens, _, ones = text.partition(u"十")
+        t = 1 if not tens else _CHINESE_DIGITS.find(tens) + 1
+        o = 0 if not ones else _CHINESE_DIGITS.find(ones) + 1
+        return t * 10 + o if t > 0 and o >= 0 and len(tens) <= 1 and len(ones) <= 1 else None
+    n = _CHINESE_DIGITS.find(text) + 1 if len(text) == 1 else 0
+    return n or None
+
+
+def _seasons_said(text):
+    u"""The seasons a name states (`S02E05`, `Season 2`, `第二季`, `2nd Season`). -> set"""
+    found = set()
+    for m in _SEASON_SAID.finditer(u"%s" % (text or u"")):
+        group = next(g for g in m.groups() if g)
+        n = _chinese_number(group)
+        if n:
+            found.add(n)
+    return found
+
+
 def _is_chinese_upload(sub):
     u"""assrt.net's language list says Chinese, or says nothing. -> bool"""
     lang = sub.get("lang") if isinstance(sub.get("lang"), dict) else None
@@ -218,8 +267,9 @@ class ChineseClient(object):
     jimaku = False
     where = WHERE
 
-    def __init__(self, assrt=None, opensubtitles=None, session=None, *, sleep=time.sleep,
-                 clock=time.time, rng=None, max_download_bytes=MAX_DOWNLOAD_BYTES):
+    def __init__(self, assrt=None, opensubtitles=None, session=None, *, kitsu=None,
+                 sleep=time.sleep, clock=time.time, rng=None,
+                 max_download_bytes=MAX_DOWNLOAD_BYTES):
         keys = {ASSRT: assrt, OPENSUBTITLES: opensubtitles}
         for service, key in keys.items():
             if key is not None and not isinstance(key, credentials.Key):
@@ -229,6 +279,8 @@ class ChineseClient(object):
             raise ValueError("a Chinese run needs an assrt.net or an OpenSubtitles key")
         self._keys = keys
         self._session = session
+        #: a `kitsu.KitsuClient` for the title's other names, or None (never asked)
+        self._kitsu = kitsu
         self._sleep = sleep
         self._clock = clock
         self._rng = rng if rng is not None else random.Random()
@@ -278,47 +330,33 @@ class ChineseClient(object):
         return [{"id": entry_id, "name": text, "flags": {"anime": bool(anime), "movie": False}}]
 
     def files(self, entry_id):
-        u"""-> the title's Chinese files: assrt.net's, or OpenSubtitles' when assrt.net had none."""
+        u"""-> the title's Chinese files: assrt.net's AND OpenSubtitles' (ranking tries
+        assrt.net's first). When assrt.net lists none for the title, Kitsu's other names
+        for it (`MAX_OTHER_TITLES`) are searched the same way."""
         keyed = self._queries.get(entry_id) if type(entry_id) is int else None
         if keyed is None:
             raise EntryNotFound("no title was searched under %r in this run" % (entry_id,))
         text, season = keyed.rsplit(u"|", 1)[0], self._seasons.get(entry_id)
         self._refuse_if_stopped()
         said = []
-        listed = []
-        failed = None           # ⛔ a source that FAILED is never reported as "nothing there"
-        answered = False        # ⛔ nor is one NEVER ASKED (a short title, a rejected key)
-        if self._usable(ASSRT):
-            if len(text) < ASSRT_MIN_QUERY:
-                said.append(u'assrt.net was not asked: "%s" is shorter than the %d characters '
-                            u"it searches by" % (text, ASSRT_MIN_QUERY))
-            else:
-                try:
-                    listed, why = self._assrt_files(text)
-                except KeyRejected as exc:
-                    if not self._usable(OPENSUBTITLES):
-                        raise
-                    said.append(u"%s -- only OpenSubtitles is asked for the rest of this run" % exc)
-                except (RateLimited, NetworkDisabled, Unreachable):
-                    raise
-                except JimakuError as exc:
-                    failed = exc
-                else:
-                    if why is None:             # `101`: assrt.net would not search it
-                        said.append(u'assrt.net would not search "%s" (too short for it)' % text)
-                    else:
-                        said.append(why)
-                        answered = True
-        if not listed and self._usable(OPENSUBTITLES):
-            try:
-                listed, why = self._opensubtitles_files(text, season)
-            except KeyRejected as exc:
-                if not self._usable(ASSRT):
-                    raise
-                said.append(u"%s -- only assrt.net is asked for the rest of this run" % exc)
-            else:
-                said.append(why)
-                answered = True
+        # ⛔ a source that FAILED is never reported as "nothing there", nor is one NEVER
+        # ASKED (a short title, a rejected key)
+        listed, failed, answered = self._both(text, season, said)
+        if not any(f["source"] == ASSRT for f in listed) and (self._usable(ASSRT) or not listed):
+            # ⭐ the folder's name is one spelling of the title (often romaji): assrt.net
+            # files uploads under the Chinese or English one. Asked whenever ASSRT.NET found
+            # nothing -- OpenSubtitles matching the romaji loosely is no reason to stop.
+            # ⚠ OpenSubtitles, when it already listed files, is not asked again: the same
+            # file under a second name would be tried twice, each try a download.
+            had_os = any(f["source"] == OPENSUBTITLES for f in listed)
+            for other in self._other_titles(text, said):
+                more, more_failed, _more_answered = self._both(other, season, said,
+                                                               ask_os=not had_os)
+                failed = failed or more_failed
+                if more:
+                    said.append(u'found as "%s", Kitsu\'s other name for "%s"' % (other, text))
+                    listed = _unique(listed + more)
+                    break
         said = [s for s in said if s]
         if not listed and failed is not None:
             # the failure itself is the raise's to say; the other source's answer is a note
@@ -334,6 +372,106 @@ class ChineseClient(object):
         for f in listed:
             self._providers.setdefault(f["name"], f["source"])
         return listed
+
+    def _both(self, text, season, said, ask_os=True):
+        u"""Both sources asked for one title. -> ([file dict], the failure or None, answered)
+        ⭐ OpenSubtitles is asked even when assrt.net listed files: assrt.net may hold one
+        season or a few episodes, and only the alignment knows which videos they fit.
+        Searching spends none of OpenSubtitles' five downloads a day, and ranking tries an
+        assrt.net file before an OpenSubtitles one for the same video (`rank`'s `source`)."""
+        listed, failed, answered = [], None, False
+        if self._usable(ASSRT):
+            if len(text) < ASSRT_MIN_QUERY:
+                said.append(u'assrt.net was not asked: "%s" is shorter than the %d characters '
+                            u"it searches by" % (text, ASSRT_MIN_QUERY))
+            else:
+                try:
+                    got, why = self._assrt_files(text, season)
+                except KeyRejected as exc:
+                    if not self._usable(OPENSUBTITLES):
+                        raise
+                    said.append(u"%s -- only OpenSubtitles is asked for the rest of this run" % exc)
+                except (RateLimited, NetworkDisabled, Unreachable):
+                    raise
+                except JimakuError as exc:
+                    failed = exc
+                else:
+                    if why is None:             # `101`: assrt.net would not search it
+                        said.append(u'assrt.net would not search "%s" (too short for it)' % text)
+                    else:
+                        said.append(why)
+                        answered = True
+                        listed.extend(got)
+        if ask_os and self._usable(OPENSUBTITLES):
+            try:
+                got, why = self._opensubtitles_files(text, season)
+            except KeyRejected as exc:
+                if not self._usable(ASSRT):
+                    raise
+                said.append(u"%s -- only assrt.net is asked for the rest of this run" % exc)
+            except NetworkDisabled:
+                raise
+            except (RateLimited, Unreachable) as exc:
+                # ⭐ Asked for every title now, so OpenSubtitles being down or saturated must
+                # not stop a run assrt.net can carry: it is off for the run, said once, and
+                # its failed attempts are not counted against assrt.net.
+                if not self._usable(ASSRT):
+                    raise
+                self._off[OPENSUBTITLES] = u"%s" % exc
+                self._unreachable, self._failures = None, 0
+                said.append(u"%s -- only assrt.net is asked for the rest of this run" % exc)
+            except JimakuError as exc:
+                # ⚠ assrt.net's files still stand: one source failing is not the show's failure
+                if not listed:
+                    failed = failed or exc
+                else:
+                    said.append(u"%s -- assrt.net's files are tried alone" % exc)
+            else:
+                said.append(why)
+                answered = True
+                listed.extend(got)
+        return _unique(listed), failed, answered
+
+    def _other_titles(self, text, said):
+        u"""-> up to MAX_OTHER_TITLES other names Kitsu gives the title, or [].
+
+        ⭐ Only from a Kitsu hit one of whose own names IS the title (word for word, case and
+        punctuation aside) -- never a near match's names, which are another show's. ⛔ Kitsu
+        failing is never the show's failure: the search just stays the title's own."""
+        if self._kitsu is None:
+            return []
+        from hato import kitsu as _kitsu
+        from hato.resolution import _kitsu_names, _tokens
+        wanted = _tokens(text)
+        if not wanted:
+            return []
+        try:
+            hits = self._kitsu.search(text)
+        except (_kitsu.KitsuError, JimakuError, LookupError) as exc:
+            said.append(u"Kitsu could not give other names for \"%s\" (%s)"
+                        % (text, type(exc).__name__))
+            return []
+        for hit in hits[:KITSU_HITS_READ]:
+            names = _kitsu_names(hit) if isinstance(hit, dict) else []
+            if not any(_tokens(n) == wanted for n in names):
+                continue
+            attributes = hit.get("attributes") if isinstance(hit.get("attributes"), dict) else {}
+            titles = attributes.get("titles") if isinstance(attributes.get("titles"), dict) else {}
+            # ⭐ Chinese first (assrt.net is a Chinese site; Kitsu has `zh_cn` for many
+            # titles, measured 2026-12-19: Frieren's), then English, romaji, Japanese
+            order = [titles.get(k) for k in ("zh_cn", "zh_tw", "zh_hk", "en", "en_us", "en_jp")]
+            order += [attributes.get("canonicalTitle"), titles.get("ja_jp")]
+            seen, out = {tuple(wanted)}, []
+            for name in order:
+                if not isinstance(name, str) or not name.strip():
+                    continue
+                key = tuple(_tokens(name))
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                out.append(name.strip())
+            return out[:MAX_OTHER_TITLES]
+        return []
 
     def download(self, file):
         u"""-> the file's bytes, exactly as served. ⛔ No key ever goes to a download link."""
@@ -383,8 +521,24 @@ class ChineseClient(object):
 
     # -- assrt.net --------------------------------------------------------------
 
-    def _assrt_files(self, text):
-        u"""-> ([file dict], the sentence for the notes)."""
+    def _assrt_files(self, text, season=None):
+        u"""-> ([file dict], the sentence for the notes), or ([], None) when assrt.net would
+        not search the title (`101`).
+
+        ⭐ A LATER SEASON IS ASKED FOR BY NAME FIRST: assrt.net has no season parameter and
+        reads 15 uploads a page, so a popular title's first season can fill every page read.
+        `<title> S02` is searched first, and kept when a file it lists NAMES that season
+        (`_seasons_said`); otherwise the title alone is searched. ⛔ Nothing is left out for
+        naming another season: a later cour numbered on (`S01E13` for a `Season 02` folder)
+        is still the right file, and the timing decides."""
+        if type(season) is int and season > 1:
+            tagged = u"%s S%02d" % (text, season)
+            files, why = self._assrt_listing(tagged)
+            if any(season in _seasons_said(f["name"]) for f in files):
+                return files, why
+        return self._assrt_listing(text)
+
+    def _assrt_listing(self, text):
         subs = []
         for page in range(PAGES):
             data = self._assrt("/sub/search", [("q", text), ("cnt", str(ASSRT_PAGE)),
@@ -762,9 +916,10 @@ class ChineseClient(object):
         return bytes(body)
 
 
-def build(session=None):
+def build(session=None, kitsu=None):
     u"""-> a ChineseClient with whichever of the learner's two keys resolve, or raise
-    `credentials.KeyMissing` naming both when neither does."""
+    `credentials.KeyMissing` naming both when neither does. `kitsu`: a KitsuClient for the
+    title's other names (no key -- Kitsu is free and keyless), or None."""
     keys, why = {}, []
     for service in (ASSRT, OPENSUBTITLES):
         try:
@@ -776,4 +931,5 @@ def build(session=None):
         raise credentials.KeyMissing(
             u"Chinese subtitles come from assrt.net (first) or OpenSubtitles, each with your own "
             u"free key, and neither is set. %s" % u" ".join(why))
-    return ChineseClient(assrt=keys[ASSRT], opensubtitles=keys[OPENSUBTITLES], session=session)
+    return ChineseClient(assrt=keys[ASSRT], opensubtitles=keys[OPENSUBTITLES], session=session,
+                         kitsu=kitsu)
