@@ -2581,8 +2581,8 @@ class KeyDialog(QDialog):
         u"jimaku": (u"jimaku", u"Get one at jimaku.cc → Account → Developer Access."),
         u"assrt": (u"assrt.net", u"For Chinese subtitles. Sign in at assrt.net and copy the "
                                  u"API token from your user panel (用户面板)."),
-        u"opensubtitles": (u"OpenSubtitles", u"For Chinese subtitles, when assrt.net has "
-                                             u"nothing. Make a free account at "
+        u"opensubtitles": (u"OpenSubtitles", u"For Chinese subtitles assrt.net does not "
+                                             u"have. Make a free account at "
                                              u"opensubtitles.com, then API consumers → New "
                                              u"consumer, and copy its API key."),
     }
@@ -4915,16 +4915,16 @@ class HatoWindow(Styled):
         return card
 
     def _card_chinese(self, parent):
-        u"""⭐ LAYER 20 -- Chinese subtitles: assrt.net first, OpenSubtitles when it has
-        nothing, each on the learner's own free key. ⛔ Built only when `state.chinese`.
+        u"""⭐ LAYER 20 -- Chinese subtitles: assrt.net and OpenSubtitles, assrt.net's
+        file tried first, each on the learner's own free key. ⛔ Built only when `state.chinese`.
 
         ⭐ assrt.net's credit and link, as its API page asks ("请在合适的位置添加来源说明及本站
         链接"), and the two things a learner would otherwise meet as a silent miss: Chinese
         files are mostly .srt, and OpenSubtitles gives 5 downloads a day without an account."""
         card, body = self._card(u"Chinese subtitles", parent)
         body.addWidget(paragraph(
-            u"For Chinese videos hato asks assrt.net first, then OpenSubtitles when assrt.net "
-            u"has nothing. Each needs your own free key.", card))
+            u"For Chinese videos hato asks assrt.net and OpenSubtitles, and tries assrt.net's "
+            u"file first. Each needs your own free key.", card))
         for service, name in ((u"assrt", u"assrt.net"), (u"opensubtitles", u"OpenSubtitles")):
             hint = self.state.zh_hints.get(service)
             line = QWidget(card)

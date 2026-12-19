@@ -1,0 +1,14 @@
+{
+ "body_kept": true,
+ "bytes": 73,
+ "captured_at": "2026-11-11T21:00:00+00:00",
+ "method": "GET",
+ "note": "",
+ "provenance": "SHAPED from the service's documented/recorded answer (see make_fixtures.py) -- no real key was available; re-capture with one.",
+ "response_headers": {
+  "content-type": "application/x-subrip"
+ },
+ "sha256": "fc0963fb322f977b63150c2ad8b22f0214e6ce2e191cd4268f171d19dca6261c",
+ "status": 200,
+ "url": "https://www.opensubtitles.com/download/5353806EFDC06C882EE02BB61B869100012/subfile/frieren-1.srt"
+}

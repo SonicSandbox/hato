@@ -554,4 +554,4 @@ def test_no_favourites_is_1_0_9s_order(episode_three):
     before = order(rank.rank(episode_three))
     assert order(rank.rank(episode_three, favourites=())) == before
     assert order(rank.rank(episode_three, favourites=(u"NobodyRaws",))) == before
-    assert rank._KEY_PARTS[1:4] == ("format", "favourite", "language")
+    assert rank._KEY_PARTS[1:5] == ("format", "favourite", "source", "language")

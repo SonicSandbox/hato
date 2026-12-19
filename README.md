@@ -135,8 +135,11 @@ characters.
 
 For a **Chinese** library — `lang = "zh"` in hato's config, or a Chinese library in
 Surasura, which runs hato with `--lang zh` — hato looks somewhere else: **assrt.net
-(射手网(伪)) first**, and **OpenSubtitles** when assrt.net has nothing. Each needs your
-own free key; a Japanese library never asks for either and never calls either.
+(射手网(伪))** and **OpenSubtitles**, both searched, with assrt.net's file tried first for
+each video. Each needs your own free key; a Japanese library never asks for either and
+never calls either. A later season is searched on assrt.net by name first (`<title> S02`).
+When assrt.net finds nothing under the folder's title, Kitsu's other names for the show
+(Chinese first, then English) are searched too — Kitsu needs no key.
 
 - **assrt.net** — sign in at [assrt.net](https://assrt.net) and copy the API token
   from your user panel (用户面板). It answers 20 requests a minute; hato paces itself.
